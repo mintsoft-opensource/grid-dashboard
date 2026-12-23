@@ -113,3 +113,32 @@ test('newPanel: 크기를 주면 그 크기, 없으면 1×1', () => {
   const b = newPanel({ x: 0, y: 1 });
   assert.deepEqual([b.w, b.h], [1, 1]);
 });
+
+const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, o[k]]));
+
+test('validateDashboard: system 패널은 kind·metrics 유지, url 은 비우고 이상한 url 도 거부 안 함', () => {
+  const r = validateDashboard({ grid: { rows: 1, cols: 1 }, panels: [{ id: 's', x: 0, y: 0, w: 1, h: 1, kind: 'system', url: 'javascript:alert(1)', metrics: ['gpu', 'cpu', 'zzz'] }] });
+  assert.equal(r.ok, true);
+  assert.deepEqual(pick(r.value.panels[0], ['kind', 'url', 'metrics']), { kind: 'system', url: '', metrics: ['cpu', 'gpu'] });
+});
+
+test('validateDashboard: system 패널의 metrics 가 없거나 비면 기본 4개', () => {
+  const r = validateDashboard({ grid: { rows: 1, cols: 2 }, panels: [
+    { id: 'a', x: 0, y: 0, w: 1, h: 1, kind: 'system' },
+    { id: 'b', x: 1, y: 0, w: 1, h: 1, kind: 'system', metrics: [] },
+  ] });
+  assert.deepEqual(r.value.panels.map((p) => p.metrics), [['cpu', 'mem', 'net', 'disk'], ['cpu', 'mem', 'net', 'disk']]);
+});
+
+test('validateDashboard: 모르는 kind 는 웹 패널이고 kind·metrics 키가 생기지 않음', () => {
+  const r = validateDashboard({ grid: { rows: 1, cols: 2 }, panels: [
+    { id: 'w', x: 0, y: 0, w: 1, h: 1, kind: 'rocket', url: 'http://a/', metrics: ['cpu'] },
+    { id: 'v', x: 1, y: 0, w: 1, h: 1, kind: 'web', url: 'http://b/' },
+  ] });
+  assert.equal(r.ok, true);
+  for (const p of r.value.panels) {
+    assert.equal('kind' in p, false);
+    assert.equal('metrics' in p, false);
+  }
+  assert.equal(r.value.panels[0].url, 'http://a/');
+});
