@@ -2,6 +2,7 @@
 import { h, timeText } from './dom.js';
 import { createRing, setRing } from './ring.js';
 import { S } from './strings.js';
+import { buildEditCover } from './panel-chrome.js';
 import {
   IDLE_DEFER_MS, effectiveIntervalMs, isDue, shouldDeferForInput, remainingFraction, formatRemaining,
   isNetworkError, crashBackoffMs,
@@ -34,6 +35,8 @@ const hostOf = (u) => {
 };
 
 export class Panel {
+  kind = 'web';
+
   constructor(model, hooks) {
     this.model = model;
     this.hooks = hooks; // { onEdit, onDelete, onToggleMaximize, trustCert(info), lastInputAt(wcId), clearAuthCancel(wcId), onAttached(panel) }
@@ -83,14 +86,10 @@ export class Panel {
     this.overlay = h('div', { class: 'overlay', hidden: true });
     this.body = h('div', { class: 'panel-body' }, this.wv, this.overlay);
 
-    this.coverTitle = h('strong');
-    this.coverUrl = h('span', { class: 'cover-url' });
-    this.cover = h('div', { class: 'edit-cover', dataset: { id: this.model.id } },
-      h('div', { class: 'cover-info' }, this.coverTitle, this.coverUrl),
-      h('div', { class: 'cover-actions' },
-        h('button', { class: 'icon', title: S.settings, 'aria-label': S.settings, text: '⚙', onclick: () => this.hooks.onEdit(this.model.id) }),
-        h('button', { class: 'icon danger', title: S.remove, 'aria-label': S.remove, text: '✕', onclick: () => this.hooks.onDelete(this.model.id) })),
-      h('div', { class: 'resize-handle', title: S.resizeHandle, dataset: { id: this.model.id } }));
+    const cover = buildEditCover(this.model, this.hooks);
+    this.cover = cover.el;
+    this.coverTitle = cover.titleEl;
+    this.coverUrl = cover.infoEl;
 
     this.el = h('section', { class: 'panel', dataset: { id: this.model.id } }, this.bar, this.head, this.body, this.cover);
     this.#wire();

@@ -88,6 +88,18 @@ export const S = {
   decrease: (label) => `${label} 줄이기`,
   increase: (label) => `${label} 늘리기`,
 
+  // 시스템 상태 칸
+  sysThisComputer: '이 컴퓨터',
+  sysLabel: { cpu: 'CPU', mem: '메모리', net: '네트워크', disk: '디스크', proc: '프로세스', gpu: 'GPU', temp: '온도' },
+  sysReading: '읽는 중…',
+  sysUnreadable: '이 컴퓨터에서는 읽을 수 없음',
+  sysUtilUnreadable: '사용률 읽을 수 없음',
+  sysCoverInfo: (n) => `시스템 상태 · 항목 ${n}개`,
+  sysCores: (n) => `${n}코어`,
+  sysMaxTemp: (t) => `최고 ${t}`,
+  sysRecv: '받기',
+  sysSend: '보내기',
+
   // 시간 표기(남은 시간 등)
   secs: (n) => `${n}초`,
   mins: (n) => `${n}분`,

@@ -2,6 +2,7 @@
 // 실행: npm run test:e2e:review  (인터넷 불필요)
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import assert from 'node:assert/strict';
 import { launchApp, tempUserData, ROOT } from './launch.mjs';
 import { startFixtures } from './fixture-server.mjs';
@@ -494,6 +495,92 @@ await step('주소 없는 패널: 빈 칸 표시, ⚙ 로 나중에 넣으면 �
   assert.match(v.dot, /dot-idle/, `지운 뒤 상태 ${v.dot}`);
   assert.equal(v.time, '—', `지운 뒤 갱신 시각 ${v.time}`);
   assert.equal(await sec2.locator('.panel-head .ring-wrap').getAttribute('title'), '자동 새로고침 꺼짐');
+});
+
+// 5단계: 시스템 상태 칸 (10×10 격자 — 가장 작은 칸은 창 최소 크기에서 확인)
+await app.close();
+const dir5 = tempUserData();
+const SYS_ALL = ['cpu', 'mem', 'net', 'disk', 'proc', 'gpu', 'temp'];
+const SP = (id, x, y, w, h, metrics, title = '') => ({ id, x, y, w, h, title, url: '', refreshSec: 300, zoom: 1, kind: 'system', metrics });
+fs.writeFileSync(path.join(dir5, 'dashboard.json'), JSON.stringify({
+  version: 1, title: '리뷰 회귀 5', grid: { rows: 10, cols: 10, colSizes: Array(10).fill(1), rowSizes: Array(10).fill(1) },
+  panels: [
+    SP('sys', 0, 0, 6, 6, SYS_ALL),
+    SP('cpuonly', 0, 6, 3, 4, ['cpu'], 'CPU 만'),
+    SP('tiny', 9, 9, 1, 1, SYS_ALL, '작은 칸'),
+    { ...P('web5', 6, 0, `${fx.httpBase}/page/95`, 0), w: 4, h: 4 },
+  ],
+  settings: { persistSessionCookies: true },
+}));
+({ app, win } = await launchApp(dir5));
+const saved5 = () => JSON.parse(fs.readFileSync(path.join(dir5, 'dashboard.json'), 'utf8'));
+const sysSec = (id, metric) => win.locator(`section.panel[data-id="${id}"] .sys-sec[data-metric="${metric}"]`);
+const setWin = (w, h) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setSize(w, h), [w, h]);
+const sendToWin = (channel, v) => app.evaluate(({ BrowserWindow }, [c, v]) => BrowserWindow.getAllWindows()[0].webContents.send(c, v), [channel, v]);
+
+await step('시스템 칸: 몇 초 안에 CPU % 와 코어 막대(코어 수만큼)가 나타남', async () => {
+  await setWin(1280, 800);
+  await waitFor(async () => /\d+%/.test(await sysSec('sys', 'cpu').locator('.sys-value').textContent()), 8000, 'CPU 숫자');
+  assert.equal(await sysSec('sys', 'cpu').locator('.sys-core').count(), os.cpus().length);
+  await sleep(8000); // 느린 항목(프로세스·GPU·디스크)까지 오게
+  await win.screenshot({ path: path.join(OUT, '10-sysmon.png') });
+});
+
+await step('시스템 칸: 고른 항목만 보이고, 못 읽는 항목은 0 대신 안내', async () => {
+  assert.equal(await win.locator('section.panel[data-id="sys"] .sys-sec').count(), 7);
+  assert.deepEqual(await win.locator('section.panel[data-id="cpuonly"] .sys-sec').evaluateAll((l) => l.map((e) => e.dataset.metric)), ['cpu']);
+  await waitFor(async () => (await sysSec('sys', 'temp').getAttribute('data-state')) !== 'wait', 20000, '온도 결과');
+  const t = await sysSec('sys', 'temp').textContent();
+  assert.match(t, /°C|읽을 수 없음/);
+  assert.doesNotMatch(t, /(^|\D)0°C/);
+});
+
+await step('시스템 칸: 제목을 비우면 컴퓨터 이름', async () => {
+  assert.equal(await win.locator('section.panel[data-id="sys"] .panel-head .title').textContent(), os.hostname());
+  assert.equal(await win.locator('section.panel[data-id="cpuonly"] .panel-head .title').textContent(), 'CPU 만');
+});
+
+await step('시스템 칸: 아주 작은 칸(10×10 격자, 창 최소 크기)에서도 넘치지 않음', async () => {
+  await setWin(640, 400);
+  await sleep(800);
+  for (const id of ['sys', 'cpuonly', 'tiny']) {
+    const o = await win.locator(`section.panel[data-id="${id}"] .sys-body`).evaluate((b) => ({ sw: b.scrollWidth, cw: b.clientWidth, sh: b.scrollHeight, ch: b.clientHeight }));
+    assert.ok(o.sw <= o.cw + 1 && o.sh <= o.ch + 1, `${id} 넘침 ${JSON.stringify(o)}`);
+  }
+  await win.screenshot({ path: path.join(OUT, '10-sysmon-small.png') });
+  await setWin(1280, 800);
+  await sleep(500);
+});
+
+await step('시스템 칸: 창이 숨으면 수집이 멈추고 다시 보이면 이어감', async () => {
+  const at = () => sysSec('sys', 'cpu').getAttribute('data-at');
+  await sendToWin('window:visible', false);
+  await sleep(1500); // 이미 출발한 표본은 도착할 수 있음
+  const a = await at();
+  await sleep(3000);
+  assert.equal(await at(), a, '숨긴 동안 CPU 값이 바뀜');
+  await sendToWin('window:visible', true);
+  await waitFor(async () => (await at()) !== a, 5000, '다시 보인 뒤 CPU 갱신');
+});
+
+await step('시스템 칸: 제목줄 숨김에서도 선만 남고(채움 없음) 올리면 제목줄', async () => {
+  await sendToWin('menu', 'toggle-headers');
+  await win.locator('body.hide-heads').waitFor({ timeout: 3000 });
+  const sec = win.locator('section.panel[data-id="sys"]');
+  const bar = sec.locator('.head-bar');
+  const head = sec.locator('.panel-head');
+  const opacity = () => head.evaluate((e) => getComputedStyle(e).opacity);
+  assert.equal(Math.round((await bar.boundingBox()).height), 3);
+  assert.equal(await sec.locator('.head-bar-fill').count(), 0);
+  await waitFor(async () => (await opacity()) === '0', 2000, '처음엔 숨음(사라지는 전환 0.45초)');
+  const b = await bar.boundingBox();
+  await win.mouse.move(b.x + b.width * 0.75, b.y + 7); // 기존 단계와 같은 위치(선 아래 감지 영역)
+  await waitFor(async () => (await opacity()) === '1', 2000, '제목줄 나타남');
+  const body = await sec.locator('.sys-body').boundingBox();
+  await win.mouse.move(body.x + body.width / 2, body.y + body.height - 10);
+  await waitFor(async () => (await opacity()) === '0', 2000, '떠나면 숨음');
+  await sendToWin('menu', 'toggle-headers');
+  await win.locator('body:not(.hide-heads)').waitFor({ timeout: 3000 });
 });
 
 await app.close();

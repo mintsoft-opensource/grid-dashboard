@@ -1,16 +1,18 @@
 // 격자 렌더링. Panel 요소는 한 번만 붙이고 이후엔 gridArea 스타일만 바꾼다(webview 재부착 = 페이지 재로드).
 import { h } from './dom.js';
 import { Panel } from './panel.js';
+import { SystemPanel } from './system-panel.js';
 import { S } from './strings.js';
 import { panelAt, gutterSegments } from '../shared/layout.js';
 
 const px = (list) => list.split(/\s+/).map(parseFloat).filter((n) => Number.isFinite(n));
+const kindOf = (m) => (m.kind === 'system' ? 'system' : 'web');
 const area = (r) => `${r.y + 1} / ${r.x + 1} / span ${r.h} / span ${r.w}`;
 
 export class GridView {
   constructor(gridEl, hooks) {
     this.grid = gridEl;
-    this.hooks = hooks; // { panelHooks, onAddAt(rect) }
+    this.hooks = hooks; // { panelHooks, sys: { store, info }, onAddAt(rect) }
     this.panels = new Map();
     this.emptyCells = [];
     this.gutters = [];
@@ -33,8 +35,14 @@ export class GridView {
     for (const m of d.panels) {
       seen.add(m.id);
       let p = this.panels.get(m.id);
+      if (p && p.kind !== kindOf(m)) {
+        // 종류를 바꾸면 칸을 새로 만든다(이전 webview·구독이 남지 않게).
+        p.destroy();
+        this.panels.delete(m.id);
+        p = null;
+      }
       if (!p) {
-        p = new Panel(m, this.hooks.panelHooks);
+        p = kindOf(m) === 'system' ? new SystemPanel(m, this.hooks.panelHooks, this.hooks.sys) : new Panel(m, this.hooks.panelHooks);
         this.panels.set(m.id, p);
         this.grid.append(p.el);
       } else if (p.model !== m) {

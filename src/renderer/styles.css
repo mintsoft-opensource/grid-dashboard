@@ -12,6 +12,7 @@
   --err: #f85149;
   --accent: #6cb6ff;
   --ring: #e3b341;
+  --mint: #3ddc97; /* MintSoft 민트: 시스템 상태 칸의 정상 단계·그래프 */
   --head-h: 26px;
   --gap: 4px;
   --radius: 6px;
@@ -181,3 +182,53 @@ button.icon.danger:hover { background: rgba(248, 81, 73, .2); color: var(--err);
 .toast { display: flex; align-items: center; gap: 12px; }
 .toast-action { margin-left: auto; padding: 4px 10px; }
 .fatal { position: fixed; inset: 20px; z-index: 99; padding: 16px; background: #300; color: #fcc; white-space: pre-wrap; overflow: auto; }
+
+/* ── 시스템 상태 칸 ── 배치(열 수·크기 단계)는 sys-layout.js 가 정하고 data-size 로 준다 */
+.sys-body { overflow: hidden; }
+.sys-grid { position: absolute; left: 0; top: 0; display: grid; gap: 8px; padding: 6px 8px; overflow: hidden; }
+.sys-sec { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.sys-body:not([data-size=chips]) .sys-sec { container-type: inline-size; } /* 숫자만 단계에서는 내용 폭대로 */
+.sys-head { display: flex; align-items: baseline; gap: 6px; height: 20px; flex: none; white-space: nowrap; overflow: hidden; }
+.sys-label { flex: none; color: var(--muted); font-size: 11px; font-weight: 600; }
+.sys-value { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.sys-sub { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.sys-main { display: flex; flex-direction: column; gap: 4px; flex: 1; min-height: 0; overflow: hidden; padding-top: 2px; }
+.sys-main.sys-list { gap: 0; }
+.lv-ok { color: var(--mint); }
+.lv-warn { color: var(--warn); }
+.lv-err { color: var(--err); }
+.c-rx { color: var(--mint); }
+.sys-sub.c-tx { color: var(--accent); }
+
+.sys-cores { display: flex; gap: 2px; height: 12px; flex: none; }
+.sys-core { display: flex; align-items: flex-end; flex: 1 1 0; min-width: 1px; overflow: hidden; border-radius: 1px; background: var(--line); }
+.sys-core > i { display: block; width: 100%; background: currentColor; }
+.sys-graph { display: block; flex: 1 1 0; width: 100%; min-height: 0; border-bottom: 1px solid var(--line); }
+.g-line { fill: none; stroke: var(--mint); stroke-width: 1.5; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.g-fill { fill: var(--mint); opacity: .14; }
+.g-line.tx { stroke: var(--accent); }
+.g-fill.tx { display: none; }
+
+.sys-row { display: grid; grid-template-columns: minmax(2.5em, 1fr) minmax(24px, 1.2fr) auto auto; align-items: center; column-gap: 6px;
+  height: 16px; flex: none; font-size: 11px; white-space: nowrap; }
+.sys-row.nobar { grid-template-columns: minmax(0, 1fr) auto auto; }
+.sys-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sys-num { font-variant-numeric: tabular-nums; text-align: right; }
+.sys-num.muted, .sys-detail { color: var(--muted); }
+.sys-detail { font-variant-numeric: tabular-nums; }
+.sys-bar { display: block; height: 6px; overflow: hidden; border-radius: 3px; background: var(--line); }
+.sys-bar > i { display: block; height: 100%; background: currentColor; }
+@container (max-width: 240px) { .sys-detail { display: none; } }
+@container (max-width: 170px) { .sys-sub { display: none; } } /* 좁으면 보조 글자를 빼고 숫자를 지킨다 */
+
+/* 작음: 그래프·코어 막대를 숨기고 숫자와 목록만 */
+.sys-body[data-size=sm] :is(.sys-cores, .sys-graph) { display: none; }
+.sys-body[data-size=sm] .sys-value { font-size: 13px; }
+/* 아주 작음: 항목마다 이름과 숫자 한 조각씩 이어 붙인다 */
+.sys-body[data-size=chips] .sys-grid { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 0 10px; padding: 1px 6px; }
+.sys-body[data-size=chips] .sys-sec { display: block; flex: none; max-width: 100%; height: 18px; }
+.sys-body[data-size=chips] .sys-head { height: 18px; gap: 4px; }
+.sys-body[data-size=chips] .sys-main { display: none; }
+.sys-body[data-size=chips] .sys-value { font-size: 12px; }
+.sys-body[data-size=chips] .sys-sec[data-state=ok] .sys-value:not(:empty) + .sys-sub { display: none; }
+.hide-heads .panel-system .head-bar.error { background: var(--err); }
