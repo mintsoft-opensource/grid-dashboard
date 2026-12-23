@@ -75,5 +75,8 @@
       "maintainer": "mint-soft <maintainers@example.invalid>",
       "icon": "build/icon.png"
     }
+  },
+  "dependencies": {
+    "systeminformation": "^5.33.40"
   }
 }
