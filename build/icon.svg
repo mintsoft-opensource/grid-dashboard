@@ -1,28 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- Grid Dashboard 앱 아이콘: 칸을 합친 넓은 패널(위) + 두 칸(아래), 오른쪽 아래 칸에 새로고침 카운트다운 링. -->
+  <!-- Grid Dashboard 앱 아이콘: 두 줄을 합친 넓은 칸(민트) + 오른쪽 두 칸. MintSoft 민트(#3ddc97). 16px 에서도 보이게 굵은 도형 3개만 쓴다. -->
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#1d242e"/>
-      <stop offset="1" stop-color="#0c0f13"/>
-    </linearGradient>
-    <linearGradient id="wide" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#7cc0ff"/>
-      <stop offset="1" stop-color="#3a8ae6"/>
+    <linearGradient id="mint" x1="0" y1="0" x2="0.65" y2="1">
+      <stop stop-color="#5ee6a8"/>
+      <stop offset="1" stop-color="#3ddc97"/>
     </linearGradient>
   </defs>
-  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
-  <rect x="101.5" y="101.5" width="821" height="821" rx="184.5" fill="none" stroke="#ffffff" stroke-opacity=".08" stroke-width="3"/>
-  <!-- 위: 합친 넓은 패널과 모니터링 스파크라인 -->
-  <rect x="216" y="216" width="592" height="276" rx="52" fill="url(#wide)"/>
-  <polyline points="266,420 352,372 428,398 512,300 590,352 668,280 758,318" fill="none" stroke="#ffffff" stroke-opacity=".92" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- 아래 왼쪽: 일반 패널(정상 상태 점) -->
-  <rect x="216" y="532" width="276" height="276" rx="52" fill="#283140"/>
-  <circle cx="290" cy="606" r="26" fill="#3fb950"/>
-  <rect x="266" y="680" width="176" height="24" rx="12" fill="#ffffff" fill-opacity=".22"/>
-  <rect x="266" y="728" width="116" height="24" rx="12" fill="#ffffff" fill-opacity=".14"/>
-  <!-- 아래 오른쪽: 새로고침 카운트다운 링(앱의 상징 요소) -->
-  <rect x="532" y="532" width="276" height="276" rx="52" fill="#283140"/>
-  <circle cx="670" cy="670" r="80" fill="none" stroke="#3a4454" stroke-width="32"/>
-  <circle cx="670" cy="670" r="80" fill="none" stroke="#e3b341" stroke-width="32" stroke-linecap="round"
-          stroke-dasharray="377 503" transform="rotate(-90 670 670)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#111316"/>
+  <path fill="url(#mint)" d="M280 224H512Q544 224 544 256V768Q544 800 512 800H280A88 88 0 0 1 192 712V312A88 88 0 0 1 280 224Z"/>
+  <path fill="#d6dde5" d="M640 224H744A88 88 0 0 1 832 312V416Q832 448 800 448H640Q608 448 608 416V256Q608 224 640 224Z"/>
+  <path fill="#3ddc97" d="M640 512H800Q832 512 832 544V712A88 88 0 0 1 744 800H640Q608 800 608 768V544Q608 512 640 512Z"/>
 </svg>
