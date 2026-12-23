@@ -583,6 +583,85 @@ await step('시스템 칸: 제목줄 숨김에서도 선만 남고(채움 없음
   await win.locator('body:not(.hide-heads)').waitFor({ timeout: 3000 });
 });
 
+const kindTab = (dlg, text) => dlg.locator('.seg label', { hasText: text });
+const checkedMetrics = (dlg) => dlg.locator('input[name=metric]:checked').evaluateAll((l) => l.map((e) => e.value));
+const closeDialog = async () => waitFor(async () => (await win.locator('dialog[open]').count()) === 0, 2000, '창 닫힘');
+
+await step('추가 창: 시스템 상태를 고르면 주소·새로고침 대신 항목(기본 4개)과 GPU 안내', async () => {
+  await sendToWin('menu', 'toggle-edit');
+  await win.locator('body.mode-edit').waitFor({ timeout: 3000 });
+  await win.locator('.empty-cell[data-x="3"][data-y="6"]').click();
+  const dlg = win.locator('dialog[open]');
+  await dlg.waitFor({ timeout: 3000 });
+  assert.equal(await dlg.locator('input[name=kind][value=web]').isChecked(), true, '새 칸 기본은 웹페이지');
+  await kindTab(dlg, '시스템 상태').click();
+  assert.equal(await dlg.locator('input[type=text]').nth(1).isVisible(), false, '주소 입력이 보임');
+  assert.equal(await dlg.locator('select').first().isVisible(), false, '새로고침 선택이 보임');
+  assert.deepEqual(await checkedMetrics(dlg), ['cpu', 'mem', 'net', 'disk']);
+  assert.match(await dlg.locator('.metric-hint').textContent(), /외장 그래픽/);
+  assert.equal(await dlg.locator('.metric-hint').isVisible(), true);
+});
+
+await step('추가 창: 항목을 모두 끄면 저장 안 됨', async () => {
+  const dlg = win.locator('dialog[open]');
+  for (const m of ['cpu', 'mem', 'net', 'disk']) await dlg.locator(`input[name=metric][value=${m}]`).uncheck();
+  await dlg.locator('button[type=submit]').click();
+  await sleep(300);
+  assert.equal(await win.locator('dialog[open]').count(), 1, '항목 0개로 저장됨');
+  assert.equal(await dlg.locator('.metrics-error').isVisible(), true, '안내가 안 보임');
+});
+
+await step('추가 창: 시스템 상태로 저장 → 파일에 kind·metrics, 칸에 CPU 표시', async () => {
+  const dlg = win.locator('dialog[open]');
+  await dlg.locator('input[name=metric][value=temp]').check();
+  await dlg.locator('input[name=metric][value=cpu]').check();
+  await dlg.locator('input[type=text]').nth(0).fill('새 시스템');
+  await dlg.locator('button[type=submit]').click();
+  await closeDialog();
+  await sleep(600);
+  const p = saved5().panels.find((q) => q.title === '새 시스템');
+  assert.ok(p, '저장 안 됨');
+  assert.deepEqual([p.kind, p.url, p.metrics], ['system', '', ['cpu', 'temp']]);
+  await sendToWin('menu', 'toggle-edit');
+  await win.locator('body.mode-view').waitFor({ timeout: 3000 });
+  await waitFor(async () => /\d+%/.test(await sysSec(p.id, 'cpu').locator('.sys-value').textContent()), 8000, '새 칸 CPU 숫자');
+  assert.equal(await win.locator(`section.panel[data-id="${p.id}"] .sys-sec`).count(), 2);
+});
+
+await step('⚙: 웹 칸을 시스템으로, 다시 웹으로 바꿔도 남는 것 없음', async () => {
+  const sec = () => win.locator('section.panel[data-id="web5"]');
+  const openSettings = async () => {
+    await sec().locator('.panel-head button[aria-label="설정"]').click();
+    const dlg = win.locator('dialog[open]');
+    await dlg.waitFor({ timeout: 3000 });
+    return dlg;
+  };
+  let dlg = await openSettings();
+  assert.equal(await dlg.locator('input[name=kind][value=web]').isChecked(), true);
+  await kindTab(dlg, '시스템 상태').click();
+  await dlg.locator('button[type=submit]').click();
+  await closeDialog();
+  await sleep(600);
+  assert.equal(await sec().locator('webview').count(), 0, '시스템으로 바꿨는데 webview 남음');
+  assert.equal(await sec().locator('.sys-body').count(), 1);
+  let p = saved5().panels.find((q) => q.id === 'web5');
+  assert.deepEqual([p.kind, p.url], ['system', '']);
+  dlg = await openSettings();
+  assert.equal(await dlg.locator('input[name=kind][value=system]').isChecked(), true);
+  await kindTab(dlg, '웹페이지').click();
+  await dlg.locator('input[type=text]').nth(1).fill(`${fx.httpBase}/page/96`);
+  await dlg.locator('button[type=submit]').click();
+  await closeDialog();
+  await sleep(600);
+  assert.equal(await sec().locator('.sys-body').count(), 0, '웹으로 바꿨는데 시스템 화면 남음');
+  assert.equal(await sec().locator('webview').count(), 1);
+  p = saved5().panels.find((q) => q.id === 'web5');
+  assert.equal('kind' in p, false, '웹 칸에 kind 남음');
+  assert.equal('metrics' in p, false, '웹 칸에 metrics 남음');
+  assert.equal(p.url, `${fx.httpBase}/page/96`);
+  await waitFor(async () => /Page 96/.test(await inGuest(win, 'web5', 'document.body.innerText')), 5000, '새 주소 열림');
+});
+
 await app.close();
 
 fx.close();

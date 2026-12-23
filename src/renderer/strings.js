@@ -98,6 +98,12 @@ export const S = {
   sysCores: (n) => `${n}코어`,
   sysMaxTemp: (t) => `최고 ${t}`,
   sysRecv: '받기',
+  fKind: '종류',
+  kindWeb: '웹페이지',
+  kindSystem: '시스템 상태',
+  fMetrics: '보여 줄 항목',
+  sysNoMetric: '항목을 하나 이상 고르세요',
+  sysGpuHint: '노트북에서는 외장 그래픽을 깨워 전력을 더 쓸 수 있음',
   sysSend: '보내기',
 
   // 시간 표기(남은 시간 등)

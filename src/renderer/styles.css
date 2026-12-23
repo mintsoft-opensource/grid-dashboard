@@ -161,6 +161,23 @@ button.icon.danger:hover { background: rgba(248, 81, 73, .2); color: var(--err);
 .dialog .inline { display: inline-flex; align-items: center; gap: 6px; }
 .dialog .inline input[type=number] { width: 90px; }
 .dialog-actions { margin-top: 14px; }
+/* 패널 종류 선택(붙인 라디오 두 개) */
+.dialog .seg { display: inline-flex; margin-bottom: 12px; border: 1px solid var(--line-strong); border-radius: 6px; overflow: hidden; }
+.dialog .seg label { position: relative; flex-direction: row; gap: 0; margin: 0; }
+.dialog .seg input { position: absolute; opacity: 0; pointer-events: none; }
+.dialog .seg label > span { padding: 5px 14px; color: var(--muted); font-size: 13px; cursor: pointer; }
+.dialog .seg label + label > span { border-left: 1px solid var(--line-strong); }
+.dialog .seg input:checked + span { background: var(--line-strong); color: var(--text); font-weight: 600; }
+.dialog .seg input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: -2px; }
+.dialog .two > .kind-part { display: contents; }
+.dialog .two > .kind-part[hidden] + label { grid-column: 2; } /* 시스템 상태에서도 배율은 오른쪽 좁은 칸 */
+.dialog fieldset.metrics { margin: 0 0 10px; padding: 0; border: 0; }
+.dialog fieldset.metrics legend { margin-bottom: 6px; padding: 0; color: var(--muted); font-size: 12px; }
+.dialog .metric-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; }
+.dialog .metric-grid label { flex-direction: row; align-items: center; gap: 6px; margin: 0; }
+.dialog .metric-grid label > span { color: var(--text); font-size: 13px; }
+.dialog .metric-grid input { margin: 0; }
+.dialog .metric-hint { grid-column: 1 / -1; margin: -2px 0 2px 22px; color: var(--muted); font-size: 11px; }
 .field-error { margin: -6px 0 8px; color: var(--err); font-size: 12px; }
 .cert-list { list-style: none; margin: 0 0 8px; padding: 0; max-height: 320px; overflow: auto; }
 .cert-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
