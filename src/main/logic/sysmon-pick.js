@@ -7,9 +7,10 @@ const MIN_DISK_BYTES = 2 ** 30;
 const SKIP_FS_TYPES = new Set(['tmpfs', 'devtmpfs', 'squashfs', 'overlay', 'nfs', 'nfs4', 'cifs', 'smbfs', 'autofs']);
 const SKIP_MOUNT = /^\/(snap|run|sys|proc|dev)\//;
 const IDLE_PROC = /^(system idle process|idle)$/i;
-const ifaceKey = (s) => String(s || '').replace(/\s+/g, '').toLowerCase();
+/** 인터페이스 이름 비교용(netsh 와 systeminformation 은 이름의 공백이 다르다). */
+export const ifaceKey = (s) => String(s || '').replace(/\s+/g, '').toLowerCase();
 
-/** os.cpus() 두 스냅숏 → 전체·코어별 사용률(프로세서 시간 기준). 이전 값이 없거나 코어 수가 다르면 null. */
+/** os.cpus() 두 스냅숏 → 전체·코어별 사용률(프로세서 시간 기준). 이전 값이 없거나, 코어 수가 다르거나, 시간이 안 흘렀으면 null(0% 를 지어내지 않게). */
 export function cpuUsage(prev, cur) {
   if (!Array.isArray(prev) || !Array.isArray(cur) || prev.length !== cur.length || !cur.length) return null;
   let busySum = 0;
@@ -23,7 +24,8 @@ export function cpuUsage(prev, cur) {
     allSum += all;
     return all > 0 ? round1(((all - idle) / all) * 100) : 0;
   });
-  return { total: allSum > 0 ? round1((busySum / allSum) * 100) : 0, cores };
+  if (allSum <= 0) return null;
+  return { total: round1((busySum / allSum) * 100), cores };
 }
 
 /** 사용 = 전체 − 사용 가능(작업 관리자와 같은 뜻). */
@@ -52,20 +54,44 @@ export function pickNet(stats, ifaces) {
   return { rx, tx };
 }
 
-/** 이 컴퓨터의 드라이브만(작거나 가상·네트워크 파일시스템 제외), mount 중복 없이 mount 순. */
+// 같은 저장 공간을 나눠 쓰는 볼륨 묶음: 장치(macOS 는 APFS 컨테이너 diskN)·크기·남은 공간이 같다.
+// macOS 의 / · /System/Volumes/Data · VM · Preboot, Linux btrfs 의 / · /home 이 한 디스크인데 여러 줄로 나오는 것을 막는다.
+const storeKey = (d, avail) => {
+  const dev = String(d.fs || '');
+  const m = /^\/dev\/(disk\d+)/.exec(dev);
+  return `${m ? m[1] : dev}|${Number(d.size)}|${avail}`;
+};
+
+/**
+ * 이 컴퓨터의 드라이브만(작거나 가상·네트워크 파일시스템 제외) mount 순으로.
+ * 같은 mount 는 한 번만, 저장 공간을 나눠 쓰는 볼륨은 가장 짧은 mount 한 줄로(사용 = 전체 − 남은 공간).
+ */
 export function pickDisks(list) {
   if (!Array.isArray(list)) return [];
-  const seen = new Set();
-  const out = [];
+  const groups = new Map();
   for (const d of list) {
     const size = Number(d.size);
     const used = Number(d.used);
     if (!Number.isFinite(size) || size < MIN_DISK_BYTES || !Number.isFinite(used)) continue;
-    if (SKIP_FS_TYPES.has(String(d.type || '').toLowerCase()) || SKIP_MOUNT.test(d.mount || '') || seen.has(d.mount)) continue;
-    seen.add(d.mount);
-    out.push({ mount: d.mount, used, size, pct: round1((used / size) * 100) });
+    if (SKIP_FS_TYPES.has(String(d.type || '').toLowerCase()) || SKIP_MOUNT.test(d.mount || '')) continue;
+    const avail = d.available == null ? NaN : Number(d.available);
+    const key = Number.isFinite(avail) ? storeKey(d, avail) : `mount|${d.mount}`;
+    const g = groups.get(key);
+    if (!g) {
+      groups.set(key, { mount: d.mount, size, used, avail, mounts: new Set([d.mount]) });
+      continue;
+    }
+    g.mounts.add(d.mount);
+    const a = String(d.mount);
+    const b = String(g.mount);
+    if (a.length < b.length || (a.length === b.length && a.localeCompare(b) < 0)) g.mount = d.mount;
   }
-  return out.sort((a, b) => String(a.mount).localeCompare(String(b.mount)));
+  return [...groups.values()]
+    .map((g) => {
+      const used = g.mounts.size > 1 ? Math.max(0, g.size - g.avail) : g.used;
+      return { mount: g.mount, used, size: g.size, pct: round1((used / g.size) * 100) };
+    })
+    .sort((a, b) => String(a.mount).localeCompare(String(b.mount)));
 }
 
 /** CPU 를 많이 쓰는 순(같으면 메모리 순) n 개. 유휴 프로세스는 뺀다. memRss 는 KB 라 바이트로 바꾼다. */
@@ -146,4 +172,15 @@ export function parseNvidiaSmi(text) {
     .map((l) => l.split(',').map((v) => v.trim()))
     .filter((f) => f.length >= 4 && f[0])
     .map(([name, util, memUsed, memTotal]) => ({ name, util: num(util), memUsed: num(memUsed), memTotal: num(memTotal) }));
+}
+
+/** Windows 로컬 드라이브 질의 출력(줄마다 DeviceID·FileSystem·Size·FreeSpace, 탭 구분) → fsSize 모양. 크기를 모르는 드라이브는 뺀다. */
+export function parseLogicalDisks(text) {
+  const out = [];
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const [id, type, size, free] = line.split('\t').map((v) => (v ?? '').trim());
+    if (!id || !/^\d+$/.test(size ?? '') || !/^\d+$/.test(free ?? '')) continue;
+    out.push({ fs: id, type, mount: id, size: Number(size), used: Number(size) - Number(free), available: Number(free) });
+  }
+  return out;
 }

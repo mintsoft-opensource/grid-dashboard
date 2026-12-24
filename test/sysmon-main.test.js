@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   cpuUsage, memUsage, pickNet, pickDisks, pickProcs, pickGpus, pickTemp,
-  parseNetshSubinterfaces, sumCounters, counterRates, parseNvidiaSmi,
+  parseNetshSubinterfaces, sumCounters, counterRates, parseNvidiaSmi, parseLogicalDisks,
 } from '../src/main/logic/sysmon-pick.js';
-import { createSystemMonitor, FOLLOWUP_MS } from '../src/main/sysmon.js';
+import { createSystemMonitor, FOLLOWUP_MS, IFACE_WAIT_MS, GPU_LIST_RETRY_MS } from '../src/main/sysmon.js';
 import { INTERVAL_MS } from '../src/shared/sysmon.js';
 
 const GB = 2 ** 30;
@@ -17,7 +17,7 @@ test('cpuUsage: 코어별·전체 사용률, 이전 값이 없거나 코어 수�
   assert.deepEqual(cpuUsage(a, b), { total: 75, cores: [50, 100] });
   assert.equal(cpuUsage(null, b), null);
   assert.equal(cpuUsage(a, [core(1, 1)]), null);
-  assert.deepEqual(cpuUsage(a, a), { total: 0, cores: [0, 0] }); // 시간이 안 흘렀으면 0
+  assert.equal(cpuUsage(a, a), null); // 시간이 안 흘렀으면 0% 를 지어내지 않고 null
 });
 
 test('memUsage: 사용 = 전체 − 사용 가능', () => {
@@ -275,23 +275,35 @@ test('수집기: Windows 에서도 상시 PowerShell 을 켜지 않음(여러 �
   await flush();
 });
 
-test('수집기: 끝나지 않는 읽기는 시간 초과로 실패 처리하고 다음 회차를 다시 읽음', async () => {
+test('수집기: 끝나지 않는 읽기는 시간 초과부터 회차마다 실패로 세되, 끝날 때까지 새로 띄우지 않음(멈춘 PowerShell 이 쌓이지 않게)', async () => {
   let calls = 0;
+  let pending = deferred();
   const { mon, sent, timers } = setup({ si: { processes: () => {
     calls++;
-    return new Promise(() => {}); // 영원히 안 끝남
+    return pending.p;
   } } });
   mon.setWanted(['proc']);
   await flush();
   assert.equal(calls, 1);
-  for (let i = 0; i < 3; i++) {
-    timers.fireTimeouts(); // 이번 읽기 시간 초과
-    await flush();
-    timers.fire(INTERVAL_MS.proc);
-    await flush();
-  }
-  assert.equal(calls, 4); // 매 회차 다시 읽음(멈춘 읽기가 막지 않음)
-  assert.deepEqual(sent.map((x) => [x.metric, x.ok]), [['proc', false]]); // 3번 연속 실패
+  timers.fireTimeouts(); // 시간 초과 → 실패 1
+  await flush();
+  timers.fire(INTERVAL_MS.proc); // 아직 안 끝남 → 실패 2(새로 띄우지 않음)
+  await flush();
+  assert.equal(sent.length, 0);
+  timers.fire(INTERVAL_MS.proc); // 실패 3 → 못 읽음
+  await flush();
+  assert.equal(calls, 1, '멈춘 읽기가 끝나기 전에는 다시 띄우지 않음');
+  assert.deepEqual(sent.map((x) => [x.metric, x.ok]), [['proc', false]]);
+  pending.resolve({ list: [{ name: 'late', cpu: 1, memRss: 1 }] }); // 늦게 끝난 결과는 버림
+  await flush();
+  pending = deferred();
+  timers.fire(INTERVAL_MS.proc); // 끝났으니 다시 읽음
+  await flush();
+  pending.resolve({ list: [{ name: 'a', cpu: 3, memRss: 1 }] });
+  await flush();
+  assert.equal(calls, 2);
+  assert.deepEqual(sent.map((x) => [x.metric, x.ok]), [['proc', false], ['proc', true]]);
+  assert.equal(sent[1].value[0].name, 'a');
   mon.dispose();
 });
 
@@ -517,4 +529,218 @@ test('수집기: 첫 읽기가 기준값이면 1초 뒤 한 번 더 읽어 첫 �
   await flush();
   assert.equal(sent.length, 1, '끊은 뒤에는 다시 읽지 않음');
   assert.equal(FOLLOWUP_MS, 1000);
+});
+
+// ── 최종 검토 수정 ──
+
+test('수집기: CPU 는 구독 직후 다시 읽기와 1초 주기가 겹쳐도 시간이 안 흐른 0% 를 보내지 않음', async () => {
+  const snaps = [[core(0, 0)], [core(30, 70)], [core(30, 70)], [core(60, 140)]];
+  const { mon, sent, timers } = setup({ os: { cpus: () => snaps.shift() } });
+  mon.setWanted(['cpu']);
+  await flush();
+  timers.fire(INTERVAL_MS.cpu);
+  await flush();
+  timers.fireTimeout(FOLLOWUP_MS); // 주기가 1초 이하인 항목은 다시 읽기를 걸지 않음
+  await flush();
+  timers.fire(INTERVAL_MS.cpu); // 같은 스냅숏(시간이 안 흐름) → 보내지 않고 기준값 유지
+  await flush();
+  timers.fire(INTERVAL_MS.cpu);
+  await flush();
+  assert.deepEqual(sent.map((s) => s.value.total), [30, 30]);
+  mon.dispose();
+});
+
+test('수집기: 디스크·프로세스가 빈 결과면(라이브러리는 실패를 빈 목록으로 알림) 일시 실패로 세어 바로 못 읽음을 띄우지 않음', async () => {
+  const disks = [[], [{ fs: 'C:', type: 'NTFS', mount: 'C:', size: 400 * GB, used: 100 * GB }]];
+  const procs = [{ list: [] }, { list: [] }, { list: [{ name: 'a', cpu: 2, memRss: 1 }] }];
+  const { mon, sent, timers } = setup({ si: { fsSize: async () => disks.shift(), processes: async () => procs.shift() } });
+  mon.setWanted(['disk', 'proc']);
+  await flush();
+  timers.fire(INTERVAL_MS.proc);
+  await flush();
+  assert.deepEqual(sent, [], '빈 결과 한두 번으로는 못 읽음이 아님');
+  timers.fire(INTERVAL_MS.disk);
+  timers.fire(INTERVAL_MS.proc);
+  await flush();
+  assert.deepEqual(sent.map((s) => [s.metric, s.ok]).sort(), [['disk', true], ['proc', true]]);
+  mon.dispose();
+});
+
+test('수집기: 한 번 읽혔던 항목이 null 이면(온도 질의 실패) 일시 실패로 세고, 3번 연속일 때만 못 읽음', async () => {
+  const temps = [{ main: 50, cores: [], max: 60 }, { main: null, cores: [] }, { main: null, cores: [] }, { main: null, cores: [] }];
+  const { mon, sent, timers } = setup({ si: { cpuTemperature: async () => temps.shift() } });
+  mon.setWanted(['temp']);
+  await flush();
+  timers.fire(INTERVAL_MS.temp);
+  await flush();
+  timers.fire(INTERVAL_MS.temp);
+  await flush();
+  assert.deepEqual(sent.map((s) => [s.metric, s.ok]), [['temp', true]]);
+  timers.fire(INTERVAL_MS.temp);
+  await flush();
+  assert.deepEqual(sent.map((s) => [s.metric, s.ok]), [['temp', true], ['temp', false]]);
+  mon.dispose();
+});
+
+test('수집기: GPU 목록이 비면 저장하지 않고 다시 읽음, 3번 연속 비면 못 읽음 후 10분 동안은 다시 읽지 않음', async () => {
+  let t = 0;
+  let graphicsCalls = 0;
+  const lists = [[], [{ vendor: 'Intel', model: 'Intel UHD', vram: 128 }]];
+  const a = setup({ platform: 'win32', now: () => t, si: { graphics: async () => {
+    graphicsCalls++;
+    return { controllers: lists.shift() };
+  } } });
+  a.mon.setWanted(['gpu']);
+  await flush();
+  assert.deepEqual(a.sent, [], '빈 목록 한 번은 일시 실패');
+  a.timers.fire(INTERVAL_MS.gpu);
+  await flush();
+  assert.deepEqual(a.sent.map((s) => [s.metric, s.ok]), [['gpu', true]]);
+  assert.equal(graphicsCalls, 2);
+  a.mon.dispose();
+
+  graphicsCalls = 0;
+  const b = setup({ platform: 'win32', now: () => t, si: { graphics: async () => {
+    graphicsCalls++;
+    return { controllers: [] };
+  } } });
+  b.mon.setWanted(['gpu']);
+  await flush();
+  for (let i = 0; i < 3; i++) {
+    b.timers.fire(INTERVAL_MS.gpu);
+    await flush();
+  }
+  assert.equal(graphicsCalls, 3, '3번 연속 빈 뒤로는 무거운 목록 읽기를 멈춤');
+  assert.deepEqual(b.sent.map((s) => s.ok), [false, false]);
+  t += GPU_LIST_RETRY_MS + 1;
+  b.timers.fire(INTERVAL_MS.gpu);
+  await flush();
+  assert.equal(graphicsCalls, 4, '10분 뒤 다시 확인');
+  b.mon.dispose();
+});
+
+test('수집기(Linux·macOS): GPU 목록도 한 번만 읽고(라이브러리가 nvidia-smi 를 동기로 불러 앱이 멈춤) NVIDIA 사용률은 nvidia-smi 를 비동기로', async () => {
+  let graphicsCalls = 0;
+  const execCalls = [];
+  const { mon, sent, timers } = setup({
+    platform: 'linux',
+    si: { graphics: async () => {
+      graphicsCalls++;
+      return { controllers: [{ vendor: 'NVIDIA Corporation', model: 'GeForce RTX 3060', vram: 12288, utilizationGpu: 1 }] };
+    } },
+    exec: async (file, args) => {
+      execCalls.push([file, args.length]);
+      return 'NVIDIA GeForce RTX 3060, 42, 1024, 12288';
+    },
+  });
+  mon.setWanted(['gpu']);
+  await flush();
+  timers.fire(INTERVAL_MS.gpu);
+  await flush();
+  timers.fire(INTERVAL_MS.gpu);
+  await flush();
+  assert.equal(graphicsCalls, 1);
+  assert.deepEqual(execCalls.map((c) => c[0]), ['nvidia-smi', 'nvidia-smi', 'nvidia-smi']);
+  assert.deepEqual(sent.map((s) => s.value[0].util), [42, 42, 42]);
+  mon.dispose();
+});
+
+test('수집기(Windows): 인터페이스 목록 읽기가 멈춰도 네트워크 속도는 계속 보냄(목록 없이 loopback 만 뺌)', async () => {
+  let t = 1_000_000;
+  const outs = [netsh([['Wi-Fi', 1000, 100]]), netsh([['Wi-Fi', 5000, 900]])];
+  const { mon, sent, timers } = setup({
+    platform: 'win32',
+    now: () => t,
+    si: { networkInterfaces: () => new Promise(() => {}) },
+    exec: async () => outs.shift(),
+  });
+  mon.setWanted(['net']);
+  await flush();
+  timers.fireTimeout(IFACE_WAIT_MS); // 목록을 기다리는 시간이 지남 → 목록 없이 진행
+  await flush();
+  t += 2000;
+  timers.fire(INTERVAL_MS.net);
+  await flush();
+  assert.deepEqual(sent.map((s) => [s.metric, s.ok, s.value]), [['net', true, { rx: 2000, tx: 400 }]]);
+  mon.dispose();
+});
+
+test('수집기(Windows): netsh 에 새 인터페이스(WSL 의 vEthernet 등)가 보이면 목록을 다시 읽어 가상 어댑터를 뺌', async () => {
+  let t = 1_000_000;
+  let ifaceCalls = 0;
+  const outs = [
+    netsh([['Wi-Fi', 1000, 100]]),
+    netsh([['Wi-Fi', 2000, 200], ['vEthernet (WSL)', 0, 0]]),
+    netsh([['Wi-Fi', 3000, 300], ['vEthernet (WSL)', 9000, 9000]]),
+  ];
+  const { mon, sent, timers } = setup({
+    platform: 'win32',
+    now: () => t,
+    si: { networkInterfaces: async () => {
+      ifaceCalls++;
+      const wifi = { iface: 'Wi-Fi', internal: false, virtual: false };
+      return ifaceCalls === 1 ? [wifi] : [wifi, { iface: 'vEthernet (WSL)', internal: false, virtual: true }];
+    } },
+    exec: async () => outs.shift(),
+  });
+  mon.setWanted(['net']);
+  await flush();
+  for (let i = 0; i < 2; i++) {
+    t += 1000;
+    timers.fire(INTERVAL_MS.net);
+    await flush();
+  }
+  assert.deepEqual(sent.map((s) => s.value), [{ rx: 1000, tx: 100 }, { rx: 1000, tx: 100 }]);
+  assert.equal(ifaceCalls, 2, '새 이름이 보인 한 번만 다시 읽음');
+  mon.dispose();
+});
+
+test('parseLogicalDisks: 드라이브·파일시스템·크기·남은 공간(탭 구분) → fsSize 모양', () => {
+  assert.deepEqual(parseLogicalDisks('C:\tNTFS\t500\t100\r\nD:\tNTFS\t\t\r\n\r\n'), [
+    { fs: 'C:', type: 'NTFS', mount: 'C:', size: 500, used: 400, available: 100 },
+  ]);
+  assert.deepEqual(parseLogicalDisks(''), []);
+});
+
+test('수집기(Windows): 디스크는 로컬 고정 드라이브만 직접 질의(DriveType=3) — 네트워크 드라이브는 건드리지도 않음', async () => {
+  const cmds = [];
+  const { mon, sent } = setup({
+    platform: 'win32',
+    si: { fsSize: async () => {
+      throw new Error('Windows 에서 fsSize 를 부르면 안 됨(네트워크 드라이브까지 질의)');
+    } },
+    exec: async (file, args) => {
+      const i = args.indexOf('-EncodedCommand');
+      cmds.push([file, Buffer.from(args[i + 1], 'base64').toString('utf16le')]);
+      return `C:\tNTFS\t${400 * GB}\t${100 * GB}\r\n`;
+    },
+  });
+  mon.setWanted(['disk']);
+  await flush();
+  assert.equal(cmds.length, 1);
+  assert.equal(cmds[0][0], 'powershell');
+  assert.match(cmds[0][1], /Win32_LogicalDisk/);
+  assert.match(cmds[0][1], /DriveType\s*=\s*3/);
+  assert.deepEqual(sent.map((s) => s.value), [[{ mount: 'C:', used: 300 * GB, size: 400 * GB, pct: 75 }]]);
+  mon.dispose();
+});
+
+test('pickDisks: 같은 저장 공간을 나눠 쓰는 볼륨(macOS APFS, btrfs 하위 볼륨)은 한 줄, 사용 = 전체 − 남은 공간', () => {
+  const mac = [
+    { fs: '/dev/disk3s1s1', type: 'apfs', mount: '/', size: 494 * GB, used: 11 * GB, available: 200 * GB },
+    { fs: '/dev/disk3s6', type: 'apfs', mount: '/System/Volumes/VM', size: 494 * GB, used: 2 * GB, available: 200 * GB },
+    { fs: '/dev/disk3s2', type: 'apfs', mount: '/System/Volumes/Preboot', size: 494 * GB, used: 6 * GB, available: 200 * GB },
+    { fs: '/dev/disk3s5', type: 'apfs', mount: '/System/Volumes/Data', size: 494 * GB, used: 275 * GB, available: 200 * GB },
+    { fs: '/dev/disk1s2', type: 'apfs', mount: '/System/Volumes/xarts', size: 0.5 * GB, used: 0, available: 0.4 * GB },
+    { fs: '/dev/disk5s1', type: 'apfs', mount: '/Volumes/Backup', size: 1000 * GB, used: 100 * GB, available: 900 * GB },
+  ];
+  assert.deepEqual(pickDisks(mac), [
+    { mount: '/', used: 294 * GB, size: 494 * GB, pct: 59.5 },
+    { mount: '/Volumes/Backup', used: 100 * GB, size: 1000 * GB, pct: 10 },
+  ]);
+  const btrfs = [
+    { fs: '/dev/nvme0n1p3', type: 'btrfs', mount: '/home', size: 950 * GB, used: 400 * GB, available: 500 * GB },
+    { fs: '/dev/nvme0n1p3', type: 'btrfs', mount: '/', size: 950 * GB, used: 400 * GB, available: 500 * GB },
+  ];
+  assert.deepEqual(pickDisks(btrfs), [{ mount: '/', used: 450 * GB, size: 950 * GB, pct: 47.4 }]);
 });
