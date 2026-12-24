@@ -419,7 +419,10 @@ export class SystemPanel {
     this.off = sys.store.subscribe((s) => {
       if (!this.model.metrics.includes(s.metric)) return;
       // 디스크·GPU 줄 수(와 첫 CPU 표본의 코어 수)가 배치를 바꿀 수 있으므로 배치부터(바뀌었으면 거기서 모두 다시 그린다)
-      if (!(RELAYOUT_ON.includes(s.metric) && this.#relayout())) this.renders.get(s.metric)?.();
+      if (!(RELAYOUT_ON.includes(s.metric) && this.#relayout())) {
+        this.renders.get(s.metric)?.();
+        this.#fitChips(); // 숫자 폭이 바뀌면 들어가는 조각 수도 바뀐다
+      }
       this.#renderHead();
     });
     this.ro = new ResizeObserver(() => this.#relayout());
@@ -472,7 +475,10 @@ export class SystemPanel {
     const cores = (cpu?.ok && cpu.value.cores?.length) || this.sys.info.cores;
     const l = sysLayout(w, hgt, this.model.metrics, { cores, rows: this.#rowCounts() });
     const key = JSON.stringify(l);
-    if (key === this.layoutKey) return false;
+    if (key === this.layoutKey) {
+      this.#fitChips(); // 숫자 조각 배치는 크기와 상관없이 같으므로 크기가 바뀌면 들어가는 조각만 다시 고른다
+      return false;
+    }
     this.layoutKey = key;
     this.body.dataset.size = l.size;
     this.root.className = `sys${l.size === 'sm' ? ' sm' : l.size === 'chips' ? ' tiny' : ''}`;
@@ -486,7 +492,22 @@ export class SystemPanel {
       this.root.replaceChildren(this.#buildNode(l.root, P));
     }
     for (const fn of this.renders.values()) fn();
+    this.#fitChips();
     return true;
+  }
+
+  /** 숫자 조각: 칸 안에 다 들어가는 조각만 앞에서부터 보인다(반쯤 잘린 줄의 숫자는 잘못 읽힌다). */
+  #fitChips() {
+    const box = this.root.querySelector(':scope > .chips');
+    if (!box) return;
+    const chips = [...box.children];
+    for (const c of chips) c.hidden = false;
+    const r = box.getBoundingClientRect();
+    const cut = chips.findIndex((c) => {
+      const q = c.getBoundingClientRect();
+      return q.bottom > r.bottom + 0.5 || q.right > r.right + 0.5;
+    });
+    if (cut >= 0) for (const c of chips.slice(cut)) c.hidden = true;
   }
 
   #buildNode(n, P) {

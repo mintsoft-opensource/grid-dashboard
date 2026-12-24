@@ -519,6 +519,21 @@ const sysSec = (id, metric) => win.locator(`section.panel[data-id="${id}"] .sys 
 const sysNum = (id, metric) => sysSec(id, metric).locator('.num, .v').first();
 const setWin = (w, h) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setSize(w, h), [w, h]);
 const sendToWin = (channel, v) => app.evaluate(({ BrowserWindow }, [c, v]) => BrowserWindow.getAllWindows()[0].webContents.send(c, v), [channel, v]);
+// 칸 안의 상자·목록·조각이 자기 자리(와 칸) 밖으로 넘친 곳. 자르는 상자(overflow: hidden)도 안쪽 내용 크기로 잡는다.
+const sysOverflow = (id) => win.locator(`section.panel[data-id="${id}"] .sys`).evaluate((root) => {
+  const bad = [];
+  const r0 = root.getBoundingClientRect();
+  const name = (el) => `${el.className}${el.dataset.metric ? `[${el.dataset.metric}]` : ''}`;
+  for (const el of [root, ...root.querySelectorAll('.lay, .sbox, .cpu-main, .list, .chips, .chip')]) {
+    if (el !== root && (el.hidden || el.getClientRects().length === 0)) continue;
+    if (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) {
+      bad.push(`${name(el)} 안쪽 ${el.scrollWidth}×${el.scrollHeight} > ${el.clientWidth}×${el.clientHeight}`);
+    }
+    const r = el.getBoundingClientRect();
+    if (r.left < r0.left - 1 || r.top < r0.top - 1 || r.right > r0.right + 1 || r.bottom > r0.bottom + 1) bad.push(`${name(el)} 칸 밖`);
+  }
+  return bad;
+});
 
 await step('시스템 칸: 몇 초 안에 CPU % 와 코어 막대(코어 수만큼)가 나타남', async () => {
   await setWin(1280, 800);
@@ -526,6 +541,40 @@ await step('시스템 칸: 몇 초 안에 CPU % 와 코어 막대(코어 수만�
   assert.equal(await sysSec('sys', 'cpu').locator('[data-core]').count(), os.cpus().length);
   await sleep(8000); // 느린 항목(프로세스·GPU·디스크)까지 오게
   await win.screenshot({ path: path.join(OUT, '10-sysmon.png') });
+});
+
+await step('시스템 칸: 보통 크기에서도 상자·목록이 자리 밖으로 넘치지 않음', async () => {
+  const bad = [];
+  for (const id of ['sys', 'cpuonly', 'tiny']) for (const b of await sysOverflow(id)) bad.push(`${id}: ${b}`);
+  assert.deepEqual(bad, []);
+});
+
+await step('시스템 칸: 글자는 모두 읽기 쉬운 대비(4.5:1 이상, 그래프 아래 60초 글자 포함)', async () => {
+  const low = await win.locator('section.panel[data-id="sys"] .sys *').evaluateAll((els) => {
+    const rgb = (s) => s.match(/[\d.]+/g).map(Number);
+    const lum = (c) => {
+      const [r, g, b] = c.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const out = [];
+    for (const el of els) {
+      const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+      if (!own || el.getClientRects().length === 0 || getComputedStyle(el).visibility === 'hidden') continue;
+      let op = 1;
+      for (let n = el; n; n = n.parentElement) op *= Number(getComputedStyle(n).opacity);
+      let bgEl = el;
+      while (bgEl && rgb(getComputedStyle(bgEl).backgroundColor)[3] === 0) bgEl = bgEl.parentElement;
+      const bg = rgb(getComputedStyle(bgEl ?? document.body).backgroundColor).slice(0, 3);
+      const fg = rgb(getComputedStyle(el).color);
+      const a = (fg[3] ?? 1) * op;
+      const mix = fg.slice(0, 3).map((c, i) => c * a + bg[i] * (1 - a));
+      const [hi, lo] = [lum(mix), lum(bg)].sort((x, y) => y - x);
+      const ratio = (hi + 0.05) / (lo + 0.05);
+      if (ratio < 4.5) out.push(`${el.className || el.tagName} "${el.textContent.trim().slice(0, 12)}" ${ratio.toFixed(2)}:1`);
+    }
+    return [...new Set(out)];
+  });
+  assert.deepEqual(low, []);
 });
 
 await step('시스템 칸: 고른 항목만 보이고, 못 읽는 항목은 0 대신 안내', async () => {
@@ -545,11 +594,10 @@ await step('시스템 칸: 제목을 비우면 컴퓨터 이름', async () => {
 await step('시스템 칸: 아주 작은 칸(10×10 격자, 창 최소 크기)에서도 넘치지 않음', async () => {
   await setWin(640, 400);
   await sleep(800);
-  for (const id of ['sys', 'cpuonly', 'tiny']) {
-    const o = await win.locator(`section.panel[data-id="${id}"] .sys-body`).evaluate((b) => ({ sw: b.scrollWidth, cw: b.clientWidth, sh: b.scrollHeight, ch: b.clientHeight }));
-    assert.ok(o.sw <= o.cw + 1 && o.sh <= o.ch + 1, `${id} 넘침 ${JSON.stringify(o)}`);
-  }
+  const bad = [];
+  for (const id of ['sys', 'cpuonly', 'tiny']) for (const b of await sysOverflow(id)) bad.push(`${id}: ${b}`);
   await win.screenshot({ path: path.join(OUT, '10-sysmon-small.png') });
+  assert.deepEqual(bad, []);
   await setWin(1280, 800);
   await sleep(500);
 });
