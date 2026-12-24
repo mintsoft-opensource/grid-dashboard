@@ -26,7 +26,8 @@ fs.writeFileSync(path.join(userData, 'dashboard.json'), JSON.stringify({
     panel('status', 0, 0, '서비스 상태', '/status', 10),
     panel('cpu', 1, 0, 'CPU', '/cpu', 60),
     panel('deploy', 2, 0, '배포', '/deploy', 5),
-    panel('clock', 0, 1, '세계 시각', '/clock', 300),
+    // 시스템 상태 칸: 컴퓨터 이름·프로세스 이름·드라이브가 영상에 나오지 않게 제목을 정하고 항목을 줄인다.
+    { id: 'sys', x: 0, y: 1, w: 1, h: 1, title: '이 컴퓨터', url: '', refreshSec: 300, zoom: 1, kind: 'system', metrics: ['cpu', 'mem', 'net'] },
   ],
   settings: { persistSessionCookies: true, hideHeaders: false },
 }));
@@ -34,7 +35,8 @@ fs.writeFileSync(path.join(userData, 'dashboard.json'), JSON.stringify({
 const app = await electron.launch({
   executablePath: (await import('electron')).default,
   args: [ROOT, '--host-resolver-rules=MAP ops.local 127.0.0.1'], // 영상에 127.0.0.1 대신 그럴듯한 주소가 보이게
-  env: { ...process.env, DASHBOARD_USER_DATA: userData },
+  // 화면 전송으로 찍으므로 창은 투명하게(녹화하는 동안 사용 중인 화면을 가리지 않게)
+  env: { ...process.env, DASHBOARD_USER_DATA: userData, DASHBOARD_HIDDEN_WINDOW: '1' },
 });
 const win = await app.firstWindow();
 await win.waitForLoadState('domcontentloaded');
@@ -105,8 +107,8 @@ const center = async (loc) => {
   return [b.x + b.width / 2, b.y + b.height / 2];
 };
 
-// 페이지가 다 뜨기를 기다린 뒤 녹화 시작
-await sleep(3500);
+// 페이지가 다 뜨기를 기다린 뒤 녹화 시작(시스템 칸 그래프가 어느 정도 쌓이게)
+await sleep(9000);
 await cursorAt(pos.x, pos.y);
 const cdp = await win.context().newCDPSession(win);
 const stamps = [];
@@ -121,6 +123,9 @@ await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 90, maxWidth: 
 await caption('칸마다 다른 주기로 자동 새로고침');
 await moveTo(W * 0.55, H * 0.6, 900);
 await sleep(3200);
+await caption('이 컴퓨터의 CPU · 메모리 · 네트워크도 한 칸에');
+await moveTo(...(await center(win.locator('section.panel[data-id="sys"] .sys'))), 800);
+await sleep(2600);
 
 // 2) 편집 모드에서 빈 칸 두 개를 끌어 합치고 패널 추가
 await caption('Ctrl+E · 편집 모드');

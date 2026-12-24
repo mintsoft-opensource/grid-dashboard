@@ -18,6 +18,7 @@ MIT · Maintained by MintSoft
 - **칸마다 자동 새로고침** — 끄기 · 10초 · 30초 · 1분 · 5분 · 10분 · 30분 · 1시간, 또는 직접 입력(5초 ~ 24시간). 제목줄의 링이 다음 새로고침까지 남은 시간을 보여 줍니다. 창을 최소화했거나 네트워크가 끊겼을 때, 그 칸을 조작하는 동안(30초)은 새로고침을 미룹니다.
 - **제목·주소·배율** — 패널마다 제목을 자유롭게 짓고, 배율을 25 ~ 300% 로 맞춥니다. 주소는 비워 두고 자리만 잡아 둔 뒤 나중에 넣어도 됩니다.
 - **제목줄 숨기기** (`Ctrl+Shift+H`) — 화면을 사이트 내용으로 꽉 채웁니다. 칸 위에는 남은 시간을 보여 주는 얇은 선만 남고(오류면 빨강), 선에 마우스를 올리면 제목줄이 나타납니다.
+- **시스템 상태 칸** — 웹페이지 대신 이 컴퓨터의 CPU(코어별 막대) · 메모리 · 네트워크 · 디스크 · 프로세스 상위 목록 · GPU · 온도를 btop 처럼 항목마다 테두리 상자와 최근 60초 그래프로 보여 주는 칸을 둡니다. 항목은 칸마다 고르고, 상자 배치는 칸 크기에 맞춰 바뀌며 칸이 작으면 숫자와 막대만 남깁니다. 운영체제가 알려 주지 않는 항목(예: Windows 의 온도)은 0 대신 '이 컴퓨터에서는 읽을 수 없음'으로 표시합니다.
 - **한 칸 크게 보기** — 제목줄의 ⤢ 나 제목줄 더블클릭으로 한 칸을 창 전체로 키우고 `Esc` 로 돌아옵니다.
 - **로그인 유지** — 사이트 로그인 쿠키를 앱을 다시 켜도 유지합니다. 브라우저를 닫으면 사라지는 세션 쿠키까지 유지할지 툴바에서 고릅니다.
 - **사내 서버** — HTTP 인증(Basic · Digest · NTLM, 프록시 포함) 창을 띄우고, 원하면 OS 암호화 저장소로 암호화해 기억합니다. 자체 서명 인증서는 경고 화면에서 그 사이트만 신뢰하고, '인증서 관리'에서 해제합니다.
@@ -44,7 +45,7 @@ MIT · Maintained by MintSoft
 ## 사용법
 
 1. 처음 켜면 **편집 모드**입니다. 툴바에서 대시보드 제목과 행 · 열 수를 정합니다.
-2. 빈 칸을 눌러 패널을 추가합니다(제목 · 주소 · 새로고침 주기 · 배율). 여러 칸짜리는 빈 칸을 끌어서 고릅니다.
+2. 빈 칸을 눌러 패널을 추가합니다(제목 · 주소 · 새로고침 주기 · 배율). 맨 위에서 **시스템 상태**를 고르면 주소 대신 보여 줄 항목을 고릅니다. 여러 칸짜리는 빈 칸을 끌어서 고릅니다.
 3. 패널을 끌어 옮기고, 모서리로 크기를, 경계선으로 비율을 맞춥니다. 패널을 누르면 설정, ✕ 로 지우면 알림의 '되돌리기'로 복구할 수 있습니다.
 4. **완료**(또는 `Ctrl+E`)로 **보기 모드**. 제목줄의 ⟳ 지금 새로고침 · ⚙ 주소 · 주기 바꾸기 · ⤢ 크게 보기.
 5. 보기 모드에서 마우스를 화면 맨 위에 대면 '편집'과 '제목줄 숨기기/보이기' 버튼이 내려옵니다.
@@ -103,6 +104,7 @@ npm run demo:record       # README 데모 영상 다시 찍기 (ffmpeg 필요) �
 - **Per-panel auto refresh** — off, 10 s … 1 h, or a custom 5 s – 24 h. A ring in the title bar shows the time left. Refresh waits while the window is minimized, while offline, and for 30 s after you interact with a panel.
 - **Title, URL, zoom** per panel (25 – 300%). The URL can be left empty and filled in later.
 - **Hide title bars** (`Ctrl+Shift+H`) — a thin line shows the time left (red on error); hover it to bring the title bar back.
+- **System status panel** — instead of a web page, show this computer's CPU (per-core bars), memory, network, disks, top processes, GPU and temperature in btop-style boxes with 60-second graphs. Pick the items per panel; the boxes rearrange to fit the panel, and small panels keep just the numbers and bars. Items the OS does not report (e.g. temperature on Windows) say so instead of showing 0.
 - **Maximize** one panel with ⤢ or a double-click on its title bar, `Esc` to return.
 - **Stay signed in** — cookies survive restarts, optionally including session cookies.
 - **Intranet friendly** — HTTP auth prompts (Basic, Digest, NTLM, proxy) with optional encrypted storage; trust a self-signed certificate per site.
