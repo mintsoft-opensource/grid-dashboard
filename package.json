@@ -21,6 +21,7 @@
     "test:e2e": "node test/e2e/smoke.mjs",
     "dist": "electron-builder",
     "test:e2e:review": "node test/e2e/review.mjs",
+    "perf:sysmon": "powershell -NoProfile -ExecutionPolicy Bypass -File test/perf/sysmon-cost.ps1",
     "icon": "electron scripts/render-icon.cjs",
     "demo:record": "node scripts/record-demo.mjs"
   },
@@ -75,5 +76,8 @@
       "maintainer": "mint-soft <maintainers@example.invalid>",
       "icon": "build/icon.png"
     }
+  },
+  "dependencies": {
+    "systeminformation": "^5.33.40"
   }
 }

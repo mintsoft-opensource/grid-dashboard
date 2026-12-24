@@ -36,7 +36,16 @@ export function createMainWindow(userDataDir) {
 
   if (saved?.maximized) win.maximize();
   if (saved?.fullscreen) win.setFullScreen(true);
-  win.once('ready-to-show', () => win.show());
+  if (process.env.DASHBOARD_HIDDEN_WINDOW === '1') {
+    // 자동 검사(E2E)용: 사용 중인 화면을 가리지 않게 투명하고, 클릭을 가로채지 않고, 포커스·작업 표시줄도 건드리지 않는다.
+    // 숨긴 창(show: false)은 화면 갱신(requestAnimationFrame)이 멈춰 클릭·스크린샷·전환 검사가 안 되므로 '보이는' 창으로 둔다.
+    win.setOpacity(0);
+    win.setIgnoreMouseEvents(true);
+    win.setSkipTaskbar(true);
+    win.once('ready-to-show', () => win.showInactive());
+  } else {
+    win.once('ready-to-show', () => win.show());
+  }
 
   let timer = null;
   const currentState = () => ({ ...win.getNormalBounds(), maximized: win.isMaximized(), fullscreen: win.isFullScreen() });

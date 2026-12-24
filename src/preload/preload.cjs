@@ -30,4 +30,8 @@ contextBridge.exposeInMainWorld('dashboard', {
   trustCert: (info) => ipcRenderer.invoke('cert:trust', info),
   listTrustedCerts: () => ipcRenderer.invoke('cert:list'),
   removeTrustedCert: (key) => ipcRenderer.invoke('cert:remove', key),
+
+  setSystemMetrics: (list) => ipcRenderer.send('sys:want', list),
+  onSystemSample: on('sys:sample'),
+  systemInfo: () => ipcRenderer.invoke('sys:info'),
 });

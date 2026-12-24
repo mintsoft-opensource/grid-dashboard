@@ -2,6 +2,7 @@
 // 실행: npm run test:e2e:review  (인터넷 불필요)
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import assert from 'node:assert/strict';
 import { launchApp, tempUserData, ROOT } from './launch.mjs';
 import { startFixtures } from './fixture-server.mjs';
@@ -494,6 +495,221 @@ await step('주소 없는 패널: 빈 칸 표시, ⚙ 로 나중에 넣으면 �
   assert.match(v.dot, /dot-idle/, `지운 뒤 상태 ${v.dot}`);
   assert.equal(v.time, '—', `지운 뒤 갱신 시각 ${v.time}`);
   assert.equal(await sec2.locator('.panel-head .ring-wrap').getAttribute('title'), '자동 새로고침 꺼짐');
+});
+
+// 5단계: 시스템 상태 칸 (10×10 격자 — 가장 작은 칸은 창 최소 크기에서 확인)
+await app.close();
+const dir5 = tempUserData();
+const SYS_ALL = ['cpu', 'mem', 'net', 'disk', 'proc', 'gpu', 'temp'];
+const SP = (id, x, y, w, h, metrics, title = '') => ({ id, x, y, w, h, title, url: '', refreshSec: 300, zoom: 1, kind: 'system', metrics });
+fs.writeFileSync(path.join(dir5, 'dashboard.json'), JSON.stringify({
+  version: 1, title: '리뷰 회귀 5', grid: { rows: 10, cols: 10, colSizes: Array(10).fill(1), rowSizes: Array(10).fill(1) },
+  panels: [
+    SP('sys', 0, 0, 6, 6, SYS_ALL),
+    SP('cpuonly', 0, 6, 3, 4, ['cpu'], 'CPU 만'),
+    SP('tiny', 9, 9, 1, 1, SYS_ALL, '작은 칸'),
+    { ...P('web5', 6, 0, `${fx.httpBase}/page/95`, 0), w: 4, h: 4 },
+  ],
+  settings: { persistSessionCookies: true },
+}));
+({ app, win } = await launchApp(dir5));
+const saved5 = () => JSON.parse(fs.readFileSync(path.join(dir5, 'dashboard.json'), 'utf8'));
+// 항목 상자(크기에 따라 테두리 상자 / 숫자 조각, 온도는 CPU 상자 모서리일 수 있음)
+const sysSec = (id, metric) => win.locator(`section.panel[data-id="${id}"] .sys [data-metric="${metric}"]`);
+const sysNum = (id, metric) => sysSec(id, metric).locator('.num, .v').first();
+const setWin = (w, h) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setSize(w, h), [w, h]);
+const sendToWin = (channel, v) => app.evaluate(({ BrowserWindow }, [c, v]) => BrowserWindow.getAllWindows()[0].webContents.send(c, v), [channel, v]);
+// 칸 안의 상자·목록·조각이 자기 자리(와 칸) 밖으로 넘친 곳. 자르는 상자(overflow: hidden)도 안쪽 내용 크기로 잡는다.
+const sysOverflow = (id) => win.locator(`section.panel[data-id="${id}"] .sys`).evaluate((root) => {
+  const bad = [];
+  const r0 = root.getBoundingClientRect();
+  const name = (el) => `${el.className}${el.dataset.metric ? `[${el.dataset.metric}]` : ''}`;
+  for (const el of [root, ...root.querySelectorAll('.lay, .sbox, .cpu-main, .list, .chips, .chip')]) {
+    if (el !== root && (el.hidden || el.getClientRects().length === 0)) continue;
+    if (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) {
+      bad.push(`${name(el)} 안쪽 ${el.scrollWidth}×${el.scrollHeight} > ${el.clientWidth}×${el.clientHeight}`);
+    }
+    const r = el.getBoundingClientRect();
+    if (r.left < r0.left - 1 || r.top < r0.top - 1 || r.right > r0.right + 1 || r.bottom > r0.bottom + 1) bad.push(`${name(el)} 칸 밖`);
+  }
+  return bad;
+});
+
+await step('시스템 칸: 몇 초 안에 CPU % 와 코어 막대(코어 수만큼)가 나타남', async () => {
+  await setWin(1280, 800);
+  await waitFor(async () => /\d+%/.test(await sysNum('sys', 'cpu').textContent()), 8000, 'CPU 숫자');
+  assert.equal(await sysSec('sys', 'cpu').locator('[data-core]').count(), os.cpus().length);
+  await sleep(8000); // 느린 항목(프로세스·GPU·디스크)까지 오게
+  await win.screenshot({ path: path.join(OUT, '10-sysmon.png') });
+});
+
+await step('시스템 칸: 보통 크기에서도 상자·목록이 자리 밖으로 넘치지 않음', async () => {
+  const bad = [];
+  for (const id of ['sys', 'cpuonly', 'tiny']) for (const b of await sysOverflow(id)) bad.push(`${id}: ${b}`);
+  assert.deepEqual(bad, []);
+});
+
+await step('시스템 칸: 글자는 모두 읽기 쉬운 대비(4.5:1 이상, 그래프 아래 60초 글자 포함)', async () => {
+  const low = await win.locator('section.panel[data-id="sys"] .sys *').evaluateAll((els) => {
+    const rgb = (s) => s.match(/[\d.]+/g).map(Number);
+    const lum = (c) => {
+      const [r, g, b] = c.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const out = [];
+    for (const el of els) {
+      const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+      if (!own || el.getClientRects().length === 0 || getComputedStyle(el).visibility === 'hidden') continue;
+      let op = 1;
+      for (let n = el; n; n = n.parentElement) op *= Number(getComputedStyle(n).opacity);
+      let bgEl = el;
+      while (bgEl && rgb(getComputedStyle(bgEl).backgroundColor)[3] === 0) bgEl = bgEl.parentElement;
+      const bg = rgb(getComputedStyle(bgEl ?? document.body).backgroundColor).slice(0, 3);
+      const fg = rgb(getComputedStyle(el).color);
+      const a = (fg[3] ?? 1) * op;
+      const mix = fg.slice(0, 3).map((c, i) => c * a + bg[i] * (1 - a));
+      const [hi, lo] = [lum(mix), lum(bg)].sort((x, y) => y - x);
+      const ratio = (hi + 0.05) / (lo + 0.05);
+      if (ratio < 4.5) out.push(`${el.className || el.tagName} "${el.textContent.trim().slice(0, 12)}" ${ratio.toFixed(2)}:1`);
+    }
+    return [...new Set(out)];
+  });
+  assert.deepEqual(low, []);
+});
+
+await step('시스템 칸: 고른 항목만 보이고, 못 읽는 항목은 0 대신 안내', async () => {
+  assert.equal(await win.locator('section.panel[data-id="sys"] .sys [data-metric]').count(), 7);
+  assert.deepEqual(await win.locator('section.panel[data-id="cpuonly"] .sys [data-metric]').evaluateAll((l) => l.map((e) => e.dataset.metric)), ['cpu']);
+  await waitFor(async () => (await sysSec('sys', 'temp').getAttribute('data-state')) !== 'wait', 20000, '온도 결과');
+  const t = await sysSec('sys', 'temp').textContent();
+  assert.match(t, /°C|읽을 수 없음/);
+  assert.doesNotMatch(t, /(^|\D)0°C/);
+});
+
+await step('시스템 칸: 제목을 비우면 컴퓨터 이름', async () => {
+  assert.equal(await win.locator('section.panel[data-id="sys"] .panel-head .title').textContent(), os.hostname());
+  assert.equal(await win.locator('section.panel[data-id="cpuonly"] .panel-head .title').textContent(), 'CPU 만');
+});
+
+await step('시스템 칸: 아주 작은 칸(10×10 격자, 창 최소 크기)에서도 넘치지 않음', async () => {
+  await setWin(640, 400);
+  await sleep(800);
+  const bad = [];
+  for (const id of ['sys', 'cpuonly', 'tiny']) for (const b of await sysOverflow(id)) bad.push(`${id}: ${b}`);
+  await win.screenshot({ path: path.join(OUT, '10-sysmon-small.png') });
+  assert.deepEqual(bad, []);
+  await setWin(1280, 800);
+  await sleep(500);
+});
+
+await step('시스템 칸: 창이 숨으면 수집이 멈추고 다시 보이면 이어감', async () => {
+  const at = () => sysSec('sys', 'cpu').getAttribute('data-at');
+  await sendToWin('window:visible', false);
+  await sleep(1500); // 이미 출발한 표본은 도착할 수 있음
+  const a = await at();
+  await sleep(3000);
+  assert.equal(await at(), a, '숨긴 동안 CPU 값이 바뀜');
+  await sendToWin('window:visible', true);
+  await waitFor(async () => (await at()) !== a, 5000, '다시 보인 뒤 CPU 갱신');
+});
+
+await step('시스템 칸: 제목줄 숨김에서도 선만 남고(채움 없음) 올리면 제목줄', async () => {
+  await sendToWin('menu', 'toggle-headers');
+  await win.locator('body.hide-heads').waitFor({ timeout: 3000 });
+  const sec = win.locator('section.panel[data-id="sys"]');
+  const bar = sec.locator('.head-bar');
+  const head = sec.locator('.panel-head');
+  const opacity = () => head.evaluate((e) => getComputedStyle(e).opacity);
+  assert.equal(Math.round((await bar.boundingBox()).height), 3);
+  assert.equal(await sec.locator('.head-bar-fill').count(), 0);
+  await waitFor(async () => (await opacity()) === '0', 2000, '처음엔 숨음(사라지는 전환 0.45초)');
+  const b = await bar.boundingBox();
+  await win.mouse.move(b.x + b.width * 0.75, b.y + 7); // 기존 단계와 같은 위치(선 아래 감지 영역)
+  await waitFor(async () => (await opacity()) === '1', 2000, '제목줄 나타남');
+  const body = await sec.locator('.sys-body').boundingBox();
+  await win.mouse.move(body.x + body.width / 2, body.y + body.height - 10);
+  await waitFor(async () => (await opacity()) === '0', 2000, '떠나면 숨음');
+  await sendToWin('menu', 'toggle-headers');
+  await win.locator('body:not(.hide-heads)').waitFor({ timeout: 3000 });
+});
+
+const kindTab = (dlg, text) => dlg.locator('.seg label', { hasText: text });
+const checkedMetrics = (dlg) => dlg.locator('input[name=metric]:checked').evaluateAll((l) => l.map((e) => e.value));
+const closeDialog = async () => waitFor(async () => (await win.locator('dialog[open]').count()) === 0, 2000, '창 닫힘');
+
+await step('추가 창: 시스템 상태를 고르면 주소·새로고침 대신 항목(기본 4개)과 GPU 안내', async () => {
+  await sendToWin('menu', 'toggle-edit');
+  await win.locator('body.mode-edit').waitFor({ timeout: 3000 });
+  await win.locator('.empty-cell[data-x="3"][data-y="6"]').click();
+  const dlg = win.locator('dialog[open]');
+  await dlg.waitFor({ timeout: 3000 });
+  assert.equal(await dlg.locator('input[name=kind][value=web]').isChecked(), true, '새 칸 기본은 웹페이지');
+  await kindTab(dlg, '시스템 상태').click();
+  assert.equal(await dlg.locator('input[type=text]').nth(1).isVisible(), false, '주소 입력이 보임');
+  assert.equal(await dlg.locator('select').first().isVisible(), false, '새로고침 선택이 보임');
+  assert.deepEqual(await checkedMetrics(dlg), ['cpu', 'mem', 'net', 'disk']);
+  assert.match(await dlg.locator('.metric-hint').textContent(), /외장 그래픽/);
+  assert.equal(await dlg.locator('.metric-hint').isVisible(), true);
+});
+
+await step('추가 창: 항목을 모두 끄면 저장 안 됨', async () => {
+  const dlg = win.locator('dialog[open]');
+  for (const m of ['cpu', 'mem', 'net', 'disk']) await dlg.locator(`input[name=metric][value=${m}]`).uncheck();
+  await dlg.locator('button[type=submit]').click();
+  await sleep(300);
+  assert.equal(await win.locator('dialog[open]').count(), 1, '항목 0개로 저장됨');
+  assert.equal(await dlg.locator('.metrics-error').isVisible(), true, '안내가 안 보임');
+});
+
+await step('추가 창: 시스템 상태로 저장 → 파일에 kind·metrics, 칸에 CPU 표시', async () => {
+  const dlg = win.locator('dialog[open]');
+  await dlg.locator('input[name=metric][value=temp]').check();
+  await dlg.locator('input[name=metric][value=cpu]').check();
+  await dlg.locator('input[type=text]').nth(0).fill('새 시스템');
+  await dlg.locator('button[type=submit]').click();
+  await closeDialog();
+  await sleep(600);
+  const p = saved5().panels.find((q) => q.title === '새 시스템');
+  assert.ok(p, '저장 안 됨');
+  assert.deepEqual([p.kind, p.url, p.metrics], ['system', '', ['cpu', 'temp']]);
+  await sendToWin('menu', 'toggle-edit');
+  await win.locator('body.mode-view').waitFor({ timeout: 3000 });
+  await waitFor(async () => /\d+%/.test(await sysNum(p.id, 'cpu').textContent()), 8000, '새 칸 CPU 숫자');
+  assert.equal(await win.locator(`section.panel[data-id="${p.id}"] .sys [data-metric]`).count(), 2);
+});
+
+await step('⚙: 웹 칸을 시스템으로, 다시 웹으로 바꿔도 남는 것 없음', async () => {
+  const sec = () => win.locator('section.panel[data-id="web5"]');
+  const openSettings = async () => {
+    await sec().locator('.panel-head button[aria-label="설정"]').click();
+    const dlg = win.locator('dialog[open]');
+    await dlg.waitFor({ timeout: 3000 });
+    return dlg;
+  };
+  let dlg = await openSettings();
+  assert.equal(await dlg.locator('input[name=kind][value=web]').isChecked(), true);
+  await kindTab(dlg, '시스템 상태').click();
+  await dlg.locator('button[type=submit]').click();
+  await closeDialog();
+  await sleep(600);
+  assert.equal(await sec().locator('webview').count(), 0, '시스템으로 바꿨는데 webview 남음');
+  assert.equal(await sec().locator('.sys-body').count(), 1);
+  let p = saved5().panels.find((q) => q.id === 'web5');
+  assert.deepEqual([p.kind, p.url], ['system', '']);
+  dlg = await openSettings();
+  assert.equal(await dlg.locator('input[name=kind][value=system]').isChecked(), true);
+  await kindTab(dlg, '웹페이지').click();
+  await dlg.locator('input[type=text]').nth(1).fill(`${fx.httpBase}/page/96`);
+  await dlg.locator('button[type=submit]').click();
+  await closeDialog();
+  await sleep(600);
+  assert.equal(await sec().locator('.sys-body').count(), 0, '웹으로 바꿨는데 시스템 화면 남음');
+  assert.equal(await sec().locator('webview').count(), 1);
+  p = saved5().panels.find((q) => q.id === 'web5');
+  assert.equal('kind' in p, false, '웹 칸에 kind 남음');
+  assert.equal('metrics' in p, false, '웹 칸에 metrics 남음');
+  assert.equal(p.url, `${fx.httpBase}/page/96`);
+  await waitFor(async () => /Page 96/.test(await inGuest(win, 'web5', 'document.body.innerText')), 5000, '새 주소 열림');
 });
 
 await app.close();

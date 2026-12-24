@@ -8,12 +8,14 @@ import { installWebviewPolicy, lastInputAt, PARTITION } from './webview-policy.j
 import { installAuth } from './auth.js';
 import { installCerts } from './certs.js';
 import { installCookiePersistence } from './cookies.js';
+import { installSystemMonitor } from './sysmon-ipc.js';
 
 if (process.env.DASHBOARD_USER_DATA) app.setPath('userData', process.env.DASHBOARD_USER_DATA);
 
 const ALLOWED_PERMISSIONS = new Set(['fullscreen', 'clipboard-sanitized-write']);
 let mainWindow = null;
 let cookies = null;
+let sysmon = null;
 const getWindow = () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null);
 
 function cleanUa(ua) {
@@ -30,8 +32,11 @@ function setupSession() {
 
 function openWindow() {
   mainWindow = createMainWindow(app.getPath('userData'));
+  // 화면이 없으면 시스템 상태를 읽을 이유가 없다(새 화면이 뜨면 렌더러가 다시 알려 준다).
+  mainWindow.webContents.on('render-process-gone', () => sysmon?.setWanted([]));
   mainWindow.on('closed', () => {
     mainWindow = null;
+    sysmon?.setWanted([]);
     // 대시보드를 닫으면 패널이 연 팝업(OAuth 창 등)도 닫는다. 남아 있으면 앱이 끝나지 않는다.
     for (const w of BrowserWindow.getAllWindows()) w.close();
   });
@@ -62,6 +67,7 @@ if (!app.requestSingleInstanceLock()) {
     installCerts({ userDataDir, getWindow });
     buildMenu((cmd) => getWindow()?.webContents.send('menu', cmd));
     registerDashboardIpc({ userDataDir, getWindow, onSettings: (s) => cookies.setEnabled(s.persistSessionCookies) });
+    sysmon = installSystemMonitor({ getWindow });
     ipcMain.handle('guest:last-input', (e, wcId) => (e.sender === getWindow()?.webContents ? lastInputAt(wcId) : 0));
     openWindow();
     app.on('activate', () => {

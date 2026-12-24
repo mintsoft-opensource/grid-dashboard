@@ -9,6 +9,8 @@ import { askCredentials } from './auth-dialog.js';
 import { openCertList } from './cert-dialog.js';
 import { newPanel } from '../shared/config.js';
 import { resizeGrid } from '../shared/layout.js';
+import { wantedMetrics } from '../shared/sysmon.js';
+import { createSysStore } from './sys-store.js';
 
 const api = window.dashboard;
 const SAVE_DELAY_MS = 300;
@@ -19,6 +21,8 @@ const PENDING_CERT_MS = 30000;
 const HEADERS_KEY = navigator.userAgent.includes('Mac') ? '⇧⌘H' : 'Ctrl+Shift+H';
 // 패널이 아직 자기 webContents 와 연결되기 전에 도착한 인증서 오류(연결되면 전달)
 const pendingCerts = new Map();
+const sysStore = createSysStore();
+let sysWanted = null; // main 에 마지막으로 알린 시스템 상태 항목(같으면 다시 보내지 않음)
 
 const state = { d: null, editMode: false, maximizedId: null, hidden: false };
 let view;
@@ -36,6 +40,16 @@ function render() {
   toolbar.update(state.d);
   view.render(state.d, { editMode: state.editMode, maximizedId: state.maximizedId });
   document.getElementById('pill-title').textContent = state.d.title;
+  syncSystemMetrics();
+}
+
+/** 화면의 시스템 칸들이 원하는 항목을 main 에 알린다. 창이 숨으면 빈 목록 = 수집 멈춤. */
+function syncSystemMetrics() {
+  const list = wantedMetrics(state.d.panels, state.hidden);
+  const key = list.join(',');
+  if (key === sysWanted) return;
+  sysWanted = key;
+  api.setSystemMetrics(list);
 }
 
 function saveSoon() {
@@ -170,6 +184,7 @@ function wireMain() {
   });
   api.onWindowVisible((visible) => {
     state.hidden = !visible;
+    syncSystemMetrics();
     if (visible) tick();
   });
   const escape = () => {
@@ -204,8 +219,13 @@ function wireMain() {
 }
 
 async function init() {
-  const { dashboard, recovered } = await api.loadDashboard();
+  // 컴퓨터 정보는 설정과 함께 받아 시작이 늦어지지 않게 한다.
+  const [{ dashboard, recovered }, sysInfo] = await Promise.all([
+    api.loadDashboard(),
+    api.systemInfo().catch(() => ({ hostname: '', cores: 0 })),
+  ]);
   state.d = dashboard;
+  api.onSystemSample((s) => sysStore.push(s));
 
   toolbar = createToolbar({
     onTitle: (t) => {
@@ -254,6 +274,7 @@ async function init() {
         panel.showCertError(pending.info);
       },
     },
+    sys: { store: sysStore, info: sysInfo },
     onAddAt: addPanelAt,
   });
   attachEditLayer(view, { getDashboard: () => state.d, commit, onEdit: editPanel, onAddAt: addPanelAt });

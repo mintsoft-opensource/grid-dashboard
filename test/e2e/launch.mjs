@@ -16,7 +16,8 @@ export async function launchApp(userDataDir, extraEnv = {}) {
   const app = await electron.launch({
     executablePath: electronPath,
     args: [ROOT],
-    env: { ...process.env, DASHBOARD_USER_DATA: userDataDir, ...extraEnv },
+    // 창은 띄우지 않는다(사용 중인 화면을 가리지 않게). 눈으로 보려면 E2E_SHOW=1.
+    env: { ...process.env, DASHBOARD_USER_DATA: userDataDir, DASHBOARD_HIDDEN_WINDOW: process.env.E2E_SHOW === '1' ? '0' : '1', ...extraEnv },
   });
   const win = await app.firstWindow();
   await win.waitForLoadState('domcontentloaded');

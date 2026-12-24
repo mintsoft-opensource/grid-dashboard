@@ -1,4 +1,5 @@
 // 대시보드 설정 모델: 기본값, URL 보정, 검증. main·renderer·테스트가 함께 쓰는 순수 모듈.
+import { normalizeMetrics } from './sysmon.js';
 import { S } from '../renderer/strings.js';
 
 export const LIMITS = Object.freeze({
@@ -123,8 +124,10 @@ export function validateDashboard(raw) {
     if (![x, y, w, h].every(isInt) || x < 0 || y < 0 || w < 1 || h < 1 || x + w > grid.cols || y + h > grid.rows) {
       return fail(S.errOutOfGrid(p.id));
     }
+    // 시스템 상태 칸은 주소를 쓰지 않으므로 무엇이 들어 있든 검사하지 않고 비운다.
+    const isSystem = p.kind === 'system';
     let url = '';
-    if (p.url !== undefined && p.url !== '') {
+    if (!isSystem && p.url !== undefined && p.url !== '') {
       url = normalizeUrl(p.url);
       if (!url) return fail(S.errBadUrl(p.url));
     }
@@ -136,6 +139,8 @@ export function validateDashboard(raw) {
       refreshSec: normalizeRefresh(p.refreshSec),
       zoom: typeof p.zoom === 'number' && Number.isFinite(p.zoom) ? clamp(p.zoom, LIMITS.minZoom, LIMITS.maxZoom) : 1,
     };
+    // 웹 칸은 예전 모양 그대로(kind 키 없음) 두어 이전 버전과 파일이 같다.
+    if (isSystem) Object.assign(panel, { kind: 'system', metrics: normalizeMetrics(p.metrics) });
     if (panels.some((q) => overlaps(q, panel))) return fail(S.errOverlap(p.id));
     panels.push(panel);
   }
