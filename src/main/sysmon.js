@@ -15,6 +15,8 @@ import {
 const READ_TIMEOUT_MS = 30000;
 const EXEC_TIMEOUT_MS = 10000;
 const IFACE_REFRESH_MS = 60000; // Linux·macOS: 새로 꽂은 인터페이스를 잡으려고 목록을 다시 읽는 간격
+// 첫 읽기가 기준값만 잡았으면(네트워크·프로세스·CPU) 주기를 기다리지 않고 이만큼 뒤에 한 번 더 읽어 첫 값을 빨리 보낸다.
+export const FOLLOWUP_MS = 1000;
 const orNull = (list) => (list.length ? list : null);
 
 /** 명령을 셸 없이 실행해 표준 출력을 돌려준다(창 없이, 시간 제한). input 은 표준 입력으로 보낸다. */
@@ -144,6 +146,9 @@ export function makeReaders({ si, os, platform, exec = defaultExec, now = Date.n
       read: platform === 'win32' ? readNetWindows : readNetLib,
     },
     disk: { read: async () => orNull(pickDisks(await si.fsSize())) },
+    // Windows 에서도 si.processes() 를 쓴다. 더 가벼운 길을 재 봤지만 정확하지 않거나 효과가 없었다(관리자 권한 없이):
+    // Get-Process 는 Defender·System·svchost 등 수백 개의 CPU 시간을 못 읽고, 칸을 줄인 WMI 질의는 비용이 같았으며
+    // (1.6 대 1.7 CPU초), typeperf 는 읽는 사이 목록이 바뀌어 값이 다른 프로세스 칸으로 밀렸다.
     proc: { read: async () => orNull(pickProcs((await si.processes())?.list)) },
     gpu: { read: platform === 'win32' ? readGpuWindows : async () => orNull(pickGpus((await si.graphics())?.controllers)) },
     temp: { read: async () => pickTemp(await si.cpuTemperature()) },
@@ -180,7 +185,15 @@ export function createSystemMonitor({
     busy.add(metric);
     try {
       const value = await readWithTimeout(metric);
-      if (subs.get(metric) !== sub || value === undefined) return;
+      if (subs.get(metric) !== sub) return;
+      if (value === undefined) {
+        // 기준값만 잡은 첫 읽기: 주기를 기다리지 않고 곧 한 번 더(구독마다 한 번만)
+        if (!sub.followed) {
+          sub.followed = true;
+          sub.follow = timers.setTimeout(() => run(metric, sub), FOLLOWUP_MS);
+        }
+        return;
+      }
       if (value === null) {
         send({ metric, ok: false, at: now() });
         return;
@@ -202,13 +215,14 @@ export function createSystemMonitor({
     for (const [m, sub] of subs) {
       if (want.has(m)) continue;
       timers.clearInterval(sub.timer);
+      if (sub.follow) timers.clearTimeout(sub.follow);
       subs.delete(m);
     }
     const started = [];
     for (const m of want) {
       if (subs.has(m)) continue;
       readers[m].reset?.();
-      const sub = { timer: null, fails: 0 };
+      const sub = { timer: null, fails: 0, followed: false, follow: null };
       sub.timer = timers.setInterval(() => run(m, sub), INTERVAL_MS[m]);
       subs.set(m, sub);
       started.push([m, sub]);

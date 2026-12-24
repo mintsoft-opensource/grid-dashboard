@@ -4,7 +4,7 @@ import {
   cpuUsage, memUsage, pickNet, pickDisks, pickProcs, pickGpus, pickTemp,
   parseNetshSubinterfaces, sumCounters, counterRates, parseNvidiaSmi,
 } from '../src/main/logic/sysmon-pick.js';
-import { createSystemMonitor } from '../src/main/sysmon.js';
+import { createSystemMonitor, FOLLOWUP_MS } from '../src/main/sysmon.js';
 import { INTERVAL_MS } from '../src/shared/sysmon.js';
 
 const GB = 2 ** 30;
@@ -105,6 +105,13 @@ function fakeTimers() {
       return id;
     },
     clearTimeout: (id) => timeouts.delete(id),
+    fireTimeout: (ms) => {
+      for (const [id, t] of [...timeouts]) {
+        if (t.ms !== ms) continue;
+        timeouts.delete(id);
+        t.fn();
+      }
+    },
     fireTimeouts: () => {
       const list = [...timeouts.values()];
       timeouts.clear();
@@ -487,4 +494,24 @@ test('수집기(Linux·macOS): 새로 꽂은 인터페이스도 잡히게 목록
   await flush();
   assert.deepEqual(args, ['eth0', 'eth0', 'eth0,usb0']);
   mon.dispose();
+});
+
+test('수집기: 첫 읽기가 기준값이면 1초 뒤 한 번 더 읽어 첫 값을 빨리 보냄(주기를 기다리지 않음), 구독을 끊으면 취소', async () => {
+  const { mon, sent, timers } = setup({ si: { networkStats: async () => [{ iface: 'eth0', rx_sec: 300, tx_sec: 30 }] } });
+  mon.setWanted(['net']);
+  await flush();
+  assert.equal(sent.length, 0);
+  timers.fireTimeout(FOLLOWUP_MS);
+  await flush();
+  assert.deepEqual(sent.map((x) => [x.metric, x.value]), [['net', { rx: 300, tx: 30 }]]);
+  // 한 번만: 그 뒤로는 주기대로
+  assert.equal([...timers.timeouts.values()].filter((x) => x.ms === FOLLOWUP_MS).length, 0);
+  mon.setWanted([]);
+  mon.setWanted(['net']);
+  await flush();
+  mon.setWanted([]);
+  timers.fireTimeout(FOLLOWUP_MS);
+  await flush();
+  assert.equal(sent.length, 1, '끊은 뒤에는 다시 읽지 않음');
+  assert.equal(FOLLOWUP_MS, 1000);
 });
