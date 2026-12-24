@@ -1,156 +1,409 @@
-// 시스템 상태 칸: 웹페이지 대신 이 컴퓨터의 CPU·메모리 등을 그린다. 값은 공용 저장소(sys-store)에서 받는다.
+// 시스템 상태 칸: 웹페이지 대신 이 컴퓨터의 CPU·메모리 등을 btop 처럼 항목마다 테두리 상자로 그린다.
+// 값은 공용 저장소(sys-store)에서 받고, 상자 배치와 상자마다 모양은 sys-layout.js 가 칸 크기로 정한다.
 // 격자·편집 레이어가 웹 칸(Panel)과 똑같이 다루도록 같은 이름의 멤버를 둔다(새로고침 관련은 하는 일 없음).
 import { h } from './dom.js';
 import { S } from './strings.js';
 import { buildEditCover } from './panel-chrome.js';
 import { sysLayout } from './sys-layout.js';
-import { HISTORY_MS, levelOf, formatBytes, formatRate } from '../shared/sysmon.js';
+import { HISTORY_MS, levelOf, formatBytes, formatBytesPair, formatRate } from '../shared/sysmon.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const GRAPH_W = 600;
+const GW = 600; // 그래프 viewBox 폭(높이 100)
 // 표본 간격이 이보다 벌어지면(창이 숨어 있던 동안 등) 그래프 선을 잇지 않는다.
 const GAP_BREAK_MS = { cpu: 5000, mem: 5000, net: 10000 };
-const MAX_PROCS = 10;
-const PAD_X = 8; // .sys-grid 안쪽 여백(CSS 와 같게)
-const PAD_Y = 6;
-const LIST_METRICS = new Set(['disk', 'proc', 'gpu']);
+const LIST_METRICS = ['disk', 'gpu']; // 줄 수가 배치(상자 높이)를 바꾸는 항목
+const RELAYOUT_ON = [...LIST_METRICS, 'cpu'];
+let uid = 0; // 그래프 채움 그라디언트 id(칸이 여러 개여도 겹치지 않게)
 
 const clampPct = (n) => Math.max(0, Math.min(100, Number(n) || 0));
 const pct = (n) => `${Math.round(n)}%`;
+const pct1 = (n) => `${(Math.round((Number(n) || 0) * 10) / 10).toFixed(1)}%`;
 const lv = (n) => `lv-${levelOf(n)}`;
+const deg = (n) => `${Math.round(n)}°C`;
+const stateOf = (s) => (!s ? 'wait' : s.ok ? 'ok' : 'off');
+const stateText = (st) => (st === 'wait' ? S.sysReading : S.sysUnreadable);
 
-function svg(tag, attrs) {
+/** CSS 변수는 CSSOM 으로 준다(style 속성 문자열보다 안전하고 값만 바꾸기 쉽다). */
+function vars(el, map) {
+  for (const [k, v] of Object.entries(map)) el.style.setProperty(`--${k}`, String(v));
+  return el;
+}
+function svg(tag, attrs = {}) {
   const el = document.createElementNS(SVG_NS, tag);
   for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
   return el;
 }
-
-/** 그래프(최근 60초, 선 + 아래 채움). series 이름은 CSS 클래스로 색을 정한다. */
-function createGraph(series) {
-  const el = svg('svg', { class: 'sys-graph', viewBox: `0 0 ${GRAPH_W} 100`, preserveAspectRatio: 'none', 'aria-hidden': 'true' });
-  const paths = series.map((name) => {
-    const fill = svg('path', { class: `g-fill ${name}` });
-    const line = svg('path', { class: `g-line ${name}` });
-    el.append(fill, line);
-    return { fill, line };
-  });
-  return { el, paths };
+/** 단계 색 막대: 끝까지 깔린 민트→노랑→빨강 위에 빈 부분을 덮어, 막대 끝 색이 곧 단계. */
+const meter = (v = 0, cls = '') => vars(h('span', { class: `meter ${cls}`.trim() }), { v: clampPct(v) });
+function setNum(el, text, cls = '') {
+  el.textContent = text;
+  for (const c of [...el.classList]) if (c.startsWith('lv-')) el.classList.remove(c);
+  if (cls) el.classList.add(cls);
+}
+function markState(el, s) {
+  const st = stateOf(s);
+  el.dataset.state = st;
+  if (s) el.dataset.at = String(s.at);
+  return st;
 }
 
-/** points: [{ at, y(0~100) }]. 오른쪽 끝이 지금, 왼쪽 끝이 60초 전. */
-function drawSeries(path, points, now, breakMs) {
+// ── 그래프 ──
+
+/** 최근 60초 그래프. mirror 면 가운데 선 기준 받기는 위로(민트), 보내기는 아래로(파랑). */
+function createGraph({ mirror = false } = {}) {
+  const id = `sysg${uid++}`;
+  const el = svg('svg', { viewBox: `0 0 ${GW} 100`, preserveAspectRatio: 'none', 'aria-hidden': 'true' });
+  const defs = svg('defs');
+  el.append(defs);
+  if (mirror) el.append(svg('line', { class: 'g-base', x1: 0, x2: GW, y1: 50, y2: 50 }));
+  else el.append(svg('line', { class: 'g-grid', x1: 0, x2: GW, y1: 50, y2: 50 }), svg('line', { class: 'g-base', x1: 0, x2: GW, y1: 100, y2: 100 }));
+  const series = (mirror ? ['rx', 'tx'] : ['main']).map((name) => {
+    const down = name === 'tx';
+    const grad = svg('linearGradient', { id: `${id}${name}`, x1: 0, x2: 0, y1: down ? 1 : 0, y2: down ? 0 : 1 });
+    grad.append(svg('stop', { offset: 0, class: `g-stop ${name}`, 'stop-opacity': 0.28 }), svg('stop', { offset: 1, class: `g-stop ${name}`, 'stop-opacity': 0.03 }));
+    defs.append(grad);
+    const fill = svg('path', { fill: `url(#${id}${name})` });
+    const line = svg('path', { class: `g-line ${name}` });
+    el.append(fill, line);
+    return { fill, line, base: mirror ? 50 : 100 };
+  });
+  return { el: h('div', { class: 'graph' }, el, h('span', { class: 'g-cap', text: S.sysGraphSpan })), series };
+}
+
+/** points: [{ at, v }]. 오른쪽 끝 = 가장 최근 표본(빈 데 없이 붙음), 왼쪽 끝 = 그보다 60초 전. */
+function drawSeries(s, points, toY, breakMs) {
+  const end = points.length ? points.at(-1).at : 0;
   const segs = [];
   let cur = null;
   let prevAt = -Infinity;
   for (const p of points) {
-    const x = (GRAPH_W - ((now - p.at) / HISTORY_MS) * GRAPH_W).toFixed(1);
-    const y = (100 - clampPct(p.y)).toFixed(1);
+    const x = (GW - ((end - p.at) / HISTORY_MS) * GW).toFixed(1);
     if (!cur || p.at - prevAt > breakMs) segs.push((cur = []));
-    cur.push(`${x},${y}`);
+    cur.push(`${x},${toY(p.v).toFixed(1)}`);
     prevAt = p.at;
   }
-  path.line.setAttribute('d', segs.map((s) => `M${s.join('L')}`).join(''));
-  path.fill.setAttribute('d', segs.map((s) => `M${s[0].split(',')[0]},100L${s.join('L')}L${s.at(-1).split(',')[0]},100Z`).join(''));
+  const b = s.base;
+  s.line.setAttribute('d', segs.map((g) => `M${g.join('L')}`).join(''));
+  s.fill.setAttribute('d', segs.map((g) => `M${g[0].split(',')[0]},${b}L${g.join('L')}L${g.at(-1).split(',')[0]},${b}Z`).join(''));
+}
+const clearGraph = (g) => {
+  for (const s of g.series) drawSeries(s, [], () => 0, 0);
+};
+
+// ── 상자 ──
+
+function frame(metric, node, aside = null) {
+  const el = h('section', { class: `sbox${node.f ? '' : ' auto'}${node.fill ? ' fill' : ''}`, dataset: { metric, state: 'wait' } },
+    h('span', { class: 'sbox-label', text: S.sysLabel[metric] }), aside);
+  if (node.f) vars(el, { f: node.f });
+  return el;
+}
+function hero(small) {
+  const num = h('span', { class: `num${small ? ' s' : ''}` });
+  const sub = h('span', { class: 'sub' });
+  return { el: h('div', { class: 'hero' }, num, sub), num, sub };
+}
+/** 못 읽는 값은 0 이 아니라 '—' 와 안내로. */
+function heroState(hr, st) {
+  setNum(hr.num, '—');
+  hr.sub.textContent = stateText(st);
+  hr.sub.title = stateText(st); // 좁아서 잘려도 전체 문장을 볼 수 있게
 }
 
-/** 목록 한 줄: 이름 | (막대) | 숫자 | (자세히 — 좁으면 CSS 가 숨김). */
-function row({ name, value = null, num, detail = '', muted = false }) {
-  const bar = value == null ? null : h('span', { class: `sys-bar ${lv(value)}` }, h('i', { style: `width:${clampPct(value)}%` }));
-  return h('div', { class: `sys-row${bar ? '' : ' nobar'}`, title: [name, num, detail].filter(Boolean).join(' · ') },
-    h('span', { class: 'sys-name', text: name }),
-    bar,
-    h('span', { class: `sys-num${muted ? ' muted' : ''}`, text: num }),
-    detail ? h('span', { class: 'sys-detail', text: detail }) : null);
-}
-
-function setValue(sec, text, cls = '') {
-  sec.value.textContent = text;
-  sec.value.className = `sys-value ${cls}`.trim();
-}
-
-function ensureGraph(sec, series) {
-  if (!sec.parts?.graph) {
-    const graph = createGraph(series);
-    sec.main.replaceChildren(graph.el);
-    sec.parts = { graph };
-  }
-  return sec.parts.graph;
-}
-
-// 항목별 그리기. panel 은 기록·배치를 얻으려고 받는다.
-const RENDER = {
-  cpu(panel, sec, v) {
-    setValue(sec, pct(v.total), lv(v.total));
-    sec.sub.textContent = S.sysCores(v.cores.length);
-    if (!sec.parts?.cores || sec.parts.cores.children.length !== v.cores.length) {
-      const cores = h('div', { class: 'sys-cores' }, v.cores.map(() => h('div', { class: 'sys-core' }, h('i'))));
-      const graph = createGraph(['cpu']);
-      sec.main.replaceChildren(cores, graph.el);
-      sec.parts = { cores, graph };
+// 상자를 만드는 함수: (배치 나무의 상자, { store, size }) → { el, renders: { 항목: 다시 그리기 } }
+const BOXES = {
+  cpu(node, P) {
+    const temp = node.temp ? h('span', { class: 'sbox-aside', dataset: { metric: 'temp', state: 'wait' } }) : null;
+    const el = frame('cpu', node, temp);
+    const hr = hero(P.size !== 'md');
+    el.append(hr.el);
+    const strip = node.cores === 'strip' ? h('div', { class: `strip${!node.graph && node.f ? ' grow' : ''}` }) : null;
+    if (strip) el.append(strip);
+    let graph = null;
+    let list = null;
+    if (node.graph) {
+      graph = createGraph();
+      const main = h('div', { class: 'cpu-main' }, graph.el);
+      if (node.cores === 'side') {
+        list = h('div', { class: 'cores' });
+        list.style.gridTemplateColumns = `repeat(${node.coreCols}, 118px)`;
+        main.append(list);
+      }
+      el.append(main);
     }
-    v.cores.forEach((c, i) => {
-      const bar = sec.parts.cores.children[i];
-      bar.className = `sys-core ${lv(c)}`;
-      bar.title = `${i + 1}: ${pct(c)}`;
-      bar.firstChild.style.height = `${clampPct(c)}%`;
-    });
-    const hist = panel.sys.store.history('cpu');
-    drawSeries(sec.parts.graph.paths[0], hist.map((q) => ({ at: q.at, y: q.value.total })), Date.now(), GAP_BREAK_MS.cpu);
-  },
-  mem(panel, sec, v) {
-    setValue(sec, pct(v.pct), lv(v.pct));
-    sec.sub.textContent = `${formatBytes(v.used)} / ${formatBytes(v.total)}`;
-    const graph = ensureGraph(sec, ['mem']);
-    const hist = panel.sys.store.history('mem');
-    drawSeries(graph.paths[0], hist.map((q) => ({ at: q.at, y: q.value.pct })), Date.now(), GAP_BREAK_MS.mem);
-  },
-  net(panel, sec, v) {
-    setValue(sec, `↓ ${formatRate(v.rx)}`, 'c-rx');
-    sec.value.title = S.sysRecv;
-    sec.sub.textContent = `↑ ${formatRate(v.tx)}`;
-    sec.sub.className = 'sys-sub c-tx';
-    sec.sub.title = S.sysSend;
-    const graph = ensureGraph(sec, ['rx', 'tx']);
-    const hist = panel.sys.store.history('net');
-    // 둘 중 큰 값에 맞춰 세로 눈금을 정한다(너무 작은 흔들림이 꽉 차 보이지 않게 최소 1KB/s).
-    const top = Math.max(1024, ...hist.map((q) => Math.max(q.value.rx, q.value.tx)));
-    const now = Date.now();
-    drawSeries(graph.paths[0], hist.map((q) => ({ at: q.at, y: (q.value.rx / top) * 95 })), now, GAP_BREAK_MS.net);
-    drawSeries(graph.paths[1], hist.map((q) => ({ at: q.at, y: (q.value.tx / top) * 95 })), now, GAP_BREAK_MS.net);
-  },
-  disk(panel, sec, list) {
-    const top = list.reduce((a, b) => (b.pct > a.pct ? b : a));
-    setValue(sec, pct(top.pct), lv(top.pct));
-    sec.sub.textContent = top.mount;
-    sec.main.replaceChildren(...list.slice(0, panel.layout.listRows)
-      .map((d) => row({ name: d.mount, value: d.pct, num: pct(d.pct), detail: `${formatBytes(d.used)} / ${formatBytes(d.size)}` })));
-  },
-  proc(panel, sec, list) {
-    setValue(sec, pct(list[0].cpu), lv(list[0].cpu));
-    sec.sub.textContent = list[0].name;
-    sec.main.replaceChildren(...list.slice(0, Math.min(MAX_PROCS, panel.layout.listRows))
-      .map((p) => row({ name: p.name, num: pct(p.cpu), detail: formatBytes(p.mem) })));
-  },
-  gpu(panel, sec, list) {
-    const readable = list.find((g) => g.util != null);
-    if (readable) {
-      setValue(sec, pct(readable.util), lv(readable.util));
-      sec.sub.textContent = readable.model;
-    } else {
-      setValue(sec, '');
-      sec.sub.textContent = `${list[0].model} · ${S.sysUtilUnreadable}`;
+    const cpu = () => {
+      const s = P.store.latest('cpu');
+      const st = markState(el, s);
+      if (st !== 'ok') {
+        heroState(hr, st);
+        strip?.replaceChildren();
+        list?.replaceChildren();
+        if (graph) clearGraph(graph);
+        return;
+      }
+      const v = s.value;
+      setNum(hr.num, pct(v.total), lv(v.total));
+      hr.sub.textContent = S.sysCores(v.cores.length);
+      hr.sub.title = '';
+      if (strip) {
+        if (strip.children.length !== v.cores.length) {
+          strip.replaceChildren(...v.cores.map(() => h('i', { dataset: { core: '' } })));
+          // 코어가 아주 많으면 막대 사이를 좁혀 막대가 사라지지 않게
+          strip.style.gap = v.cores.length > 48 ? '0' : v.cores.length > 24 ? '1px' : '';
+        }
+        v.cores.forEach((c, i) => {
+          const bar = strip.children[i];
+          bar.className = lv(c);
+          bar.title = `${i + 1}: ${pct(c)}`;
+          vars(bar, { v: clampPct(c) });
+        });
+      }
+      if (list) {
+        if (list.children.length !== v.cores.length) {
+          list.replaceChildren(...v.cores.map((_, i) => h('div', { class: 'core', dataset: { core: '' } },
+            h('span', { class: 'ci', text: String(i + 1) }), meter(0, 'thin'), h('span', { class: 'cv' }))));
+        }
+        v.cores.forEach((c, i) => {
+          const row = list.children[i];
+          vars(row.children[1], { v: clampPct(c) });
+          setNum(row.children[2], pct(c), c >= 60 ? lv(c) : '');
+        });
+      }
+      if (graph) {
+        const hist = P.store.history('cpu').map((q) => ({ at: q.at, v: q.value.total }));
+        drawSeries(graph.series[0], hist, (y) => 100 - clampPct(y), GAP_BREAK_MS.cpu);
+      }
+    };
+    const renders = { cpu };
+    if (temp) {
+      // 온도는 CPU 상자 오른쪽 위 모서리(따로 한 줄을 차지하지 않게)
+      renders.temp = () => {
+        const s = P.store.latest('temp');
+        const st = markState(temp, s);
+        temp.title = st === 'off' ? `${S.sysLabel.temp}: ${S.sysUnreadable}` : '';
+        if (st !== 'ok') {
+          temp.replaceChildren(`${S.sysLabel.temp} ${st === 'wait' ? S.sysReading : S.sysShortUnreadable}`);
+          return;
+        }
+        const t = s.value;
+        const more = Math.round(t.max) > Math.round(t.main) ? ` · ${S.sysMaxTemp(deg(t.max))}` : '';
+        temp.replaceChildren(h('span', { class: lv(t.main), text: deg(t.main) }), more);
+      };
     }
-    sec.main.replaceChildren(...list.slice(0, panel.layout.listRows).map((g) => {
-      if (g.util == null) return row({ name: g.model, num: S.sysUtilUnreadable, muted: true });
-      const mem = g.memTotal == null ? '' : `${g.memUsed == null ? '—' : formatBytes(g.memUsed)} / ${formatBytes(g.memTotal)}`;
-      return row({ name: g.model, value: g.util, num: pct(g.util), detail: mem });
-    }));
+    return { el, renders };
   },
-  temp(panel, sec, t) {
-    setValue(sec, `${Math.round(t.main)}°C`, lv(t.main));
-    sec.sub.textContent = S.sysMaxTemp(`${Math.round(t.max)}°C`);
+
+  mem(node, P) {
+    const el = frame('mem', node);
+    const hr = hero(P.size !== 'md');
+    const bar = meter();
+    el.append(hr.el, h('div', { class: 'mem-meter' }, bar));
+    const graph = node.graph ? createGraph() : null;
+    if (graph) el.append(graph.el);
+    const mem = () => {
+      const s = P.store.latest('mem');
+      const st = markState(el, s);
+      if (st !== 'ok') {
+        heroState(hr, st);
+        vars(bar, { v: 0 });
+        if (graph) clearGraph(graph);
+        return;
+      }
+      const v = s.value;
+      setNum(hr.num, pct(v.pct), lv(v.pct));
+      hr.sub.textContent = formatBytesPair(v.used, v.total);
+      hr.sub.title = '';
+      vars(bar, { v: clampPct(v.pct) });
+      if (graph) {
+        const hist = P.store.history('mem').map((q) => ({ at: q.at, v: q.value.pct }));
+        drawSeries(graph.series[0], hist, (y) => 100 - clampPct(y), GAP_BREAK_MS.mem);
+      }
+    };
+    return { el, renders: { mem } };
+  },
+
+  net(node, P) {
+    // 그래프 세로 눈금(최대 속도)은 상자 오른쪽 위 모서리에(그래프 선과 겹치지 않게)
+    const peak = node.graph ? h('span', { class: 'sbox-aside' }) : null;
+    const el = frame('net', node, peak);
+    const rx = h('span', { class: 'num s c-rx', title: S.sysRecv });
+    const tx = h('span', { class: 'num t c-tx', title: S.sysSend });
+    el.append(h('div', { class: `net-hero${node.stack ? ' stack' : ''}` }, rx, tx));
+    const graph = node.graph ? createGraph({ mirror: true }) : null;
+    if (graph) el.append(graph.el);
+    const net = () => {
+      const s = P.store.latest('net');
+      const st = markState(el, s);
+      if (st !== 'ok') {
+        setNum(rx, '—');
+        tx.className = 'sub';
+        tx.textContent = stateText(st);
+        tx.title = stateText(st);
+        if (graph) clearGraph(graph);
+        if (peak) peak.textContent = '';
+        return;
+      }
+      const v = s.value;
+      rx.textContent = `↓ ${formatRate(v.rx)}`;
+      tx.className = 'num t c-tx';
+      tx.title = S.sysSend;
+      tx.textContent = `↑ ${formatRate(v.tx)}`;
+      if (graph) {
+        const hist = P.store.history('net');
+        // 둘 중 큰 값에 맞춰 세로 눈금을 정한다(아주 작은 흔들림이 꽉 차 보이지 않게 최소 1KB/s).
+        const top = Math.max(1024, ...hist.map((q) => Math.max(q.value.rx, q.value.tx)));
+        drawSeries(graph.series[0], hist.map((q) => ({ at: q.at, v: q.value.rx })), (y) => 50 - (y / top) * 46, GAP_BREAK_MS.net);
+        drawSeries(graph.series[1], hist.map((q) => ({ at: q.at, v: q.value.tx })), (y) => 50 + (y / top) * 46, GAP_BREAK_MS.net);
+        peak.textContent = S.sysNetPeak(formatRate(top));
+      }
+    };
+    return { el, renders: { net } };
+  },
+
+  disk(node, P) {
+    const el = frame('disk', node);
+    const list = h('div', { class: `list disk-list${node.detail ? '' : ' nodetail'}` });
+    el.append(list);
+    const disk = () => {
+      const s = P.store.latest('disk');
+      const st = markState(el, s);
+      if (st !== 'ok') return list.replaceChildren(h('span', { class: 'note', text: stateText(st) }));
+      list.replaceChildren(...s.value.map((d) => {
+        const detail = formatBytesPair(d.used, d.size);
+        return h('div', { class: 'r' },
+          h('span', { class: 'nm', text: d.mount, title: `${d.mount} · ${pct(d.pct)} · ${detail}` }),
+          meter(d.pct),
+          h('span', { class: `n ${lv(d.pct)}`, text: pct(d.pct) }),
+          node.detail ? h('span', { class: 'n dim', text: detail }) : null);
+      }));
+    };
+    return { el, renders: { disk } };
+  },
+
+  gpu(node, P) {
+    const el = frame('gpu', node);
+    const list = h('div', { class: `list gpu-list${node.detail ? '' : ' nodetail'}` });
+    el.append(list);
+    const gpu = () => {
+      const s = P.store.latest('gpu');
+      const st = markState(el, s);
+      if (st !== 'ok') return list.replaceChildren(h('span', { class: 'note', text: stateText(st) }));
+      list.replaceChildren(...s.value.map((g) => {
+        if (g.util == null) {
+          return h('div', { class: 'r' }, h('span', { class: 'nm dim', text: g.model, title: g.model }), h('span', { class: 'span3', text: S.sysUtilUnreadable }));
+        }
+        const mem = g.memTotal == null ? '' : `${g.memUsed == null ? '—' : formatBytes(g.memUsed)} / ${formatBytes(g.memTotal)}`;
+        return h('div', { class: 'r' },
+          h('span', { class: 'nm', text: g.model, title: [g.model, pct(g.util), mem].filter(Boolean).join(' · ') }),
+          meter(g.util),
+          h('span', { class: `n ${lv(g.util)}`, text: pct(g.util) }),
+          node.detail ? h('span', { class: 'n dim', text: mem }) : null);
+      }));
+    };
+    return { el, renders: { gpu } };
+  },
+
+  proc(node, P) {
+    const el = frame('proc', node, h('span', { class: 'sbox-aside', text: S.sysByCpu }));
+    const list = h('div', { class: `list proc-list${node.mem ? '' : ' nomem'}` });
+    el.append(list);
+    const head = () => h('div', { class: 'r' },
+      h('span', { class: 'nm h', text: S.sysProcHead.name }),
+      h('span', { class: 'n h', text: S.sysProcHead.cpu }),
+      node.mem ? h('span', { class: 'n h', text: S.sysProcHead.mem }) : null);
+    const proc = () => {
+      const s = P.store.latest('proc');
+      const st = markState(el, s);
+      if (st !== 'ok') return list.replaceChildren(head(), h('span', { class: 'note', text: stateText(st) }));
+      // 오른쪽 정렬 막대로 순위를 보인다(1위 기준, 다 낮을 때 부풀지 않게 최소 5%)
+      const top = Math.max(5, s.value[0]?.cpu || 0);
+      list.replaceChildren(head(), ...s.value.slice(0, node.rows).map((p) => h('div', { class: 'r' },
+        h('span', { class: 'nm', text: p.name, title: p.name }),
+        vars(h('span', { class: `n cpu${p.cpu >= 60 ? ` ${lv(p.cpu)}` : ''}`, text: pct1(p.cpu) }), { w: Math.round((Math.min(p.cpu, top) / top) * 100) }),
+        node.mem ? h('span', { class: 'n dim', text: formatBytes(p.mem) }) : null)));
+    };
+    return { el, renders: { proc } };
+  },
+
+  temp(node, P) {
+    const el = frame('temp', node);
+    const hr = hero(P.size !== 'md');
+    el.append(hr.el);
+    const temp = () => {
+      const s = P.store.latest('temp');
+      const st = markState(el, s);
+      if (st !== 'ok') return heroState(hr, st);
+      setNum(hr.num, deg(s.value.main), lv(s.value.main));
+      hr.sub.textContent = S.sysMaxTemp(deg(s.value.max));
+      hr.sub.title = '';
+    };
+    return { el, renders: { temp } };
   },
 };
+
+/** 아주 작은 칸: 항목마다 이름과 숫자(그리고 가는 막대) 한 조각. */
+function buildChips(P, metrics) {
+  const root = h('div', { class: 'chips' });
+  const renders = {};
+  for (const m of metrics) {
+    const k = h('span', { class: 'k' });
+    const v = h('span', { class: 'v' });
+    const bar = ['cpu', 'mem', 'disk', 'gpu'].includes(m) ? meter() : null;
+    const el = h('div', { class: 'chip', dataset: { metric: m, state: 'wait' } }, h('div', { class: 't' }, k, v), bar);
+    root.append(el);
+    renders[m] = () => {
+      const s = P.store.latest(m);
+      const st = markState(el, s);
+      k.textContent = S.sysLabel[m];
+      el.title = '';
+      if (st !== 'ok') {
+        setNum(v, '—');
+        el.title = `${S.sysLabel[m]}: ${stateText(st)}`;
+        if (bar) vars(bar, { v: 0 });
+        return;
+      }
+      const x = s.value;
+      let text = '';
+      let level = null;
+      switch (m) {
+        case 'cpu':
+          [text, level] = [pct(x.total), x.total];
+          break;
+        case 'mem':
+          [text, level] = [pct(x.pct), x.pct];
+          el.title = formatBytesPair(x.used, x.total);
+          break;
+        case 'net':
+          text = `↓${formatRate(x.rx)}`;
+          el.title = `${S.sysRecv} ${formatRate(x.rx)} · ${S.sysSend} ${formatRate(x.tx)}`;
+          break;
+        case 'disk': {
+          const top = x.reduce((a, b) => (b.pct > a.pct ? b : a));
+          k.textContent = top.mount;
+          [text, level] = [pct(top.pct), top.pct];
+          break;
+        }
+        case 'proc':
+          k.textContent = x[0].name;
+          el.title = x[0].name;
+          text = pct1(x[0].cpu);
+          break;
+        case 'gpu': {
+          const g = x.find((q) => q.util != null);
+          if (g) [text, level] = [pct(g.util), g.util];
+          else text = '—';
+          el.title = g ? g.model : S.sysUtilUnreadable;
+          break;
+        }
+        default:
+          [text, level] = [deg(x.main), x.main];
+      }
+      setNum(v, text, m === 'net' ? 'c-rx' : level == null ? '' : lv(level));
+      if (bar) vars(bar, { v: clampPct(level) });
+    };
+  }
+  return { el: root, renders };
+}
 
 export class SystemPanel {
   kind = 'system';
@@ -160,12 +413,13 @@ export class SystemPanel {
     this.model = model;
     this.hooks = hooks;
     this.sys = sys;
-    this.secs = new Map(); // metric → { el, value, sub, main, parts }
-    this.layout = sysLayout(0, 0, model.metrics.length);
+    this.renders = new Map(); // 항목 → 다시 그리기
+    this.layoutKey = '';
     this.#build();
     this.off = sys.store.subscribe((s) => {
-      if (!this.secs.has(s.metric)) return;
-      this.#renderMetric(s.metric);
+      if (!this.model.metrics.includes(s.metric)) return;
+      // 디스크·GPU 줄 수(와 첫 CPU 표본의 코어 수)가 배치를 바꿀 수 있으므로 배치부터(바뀌었으면 거기서 모두 다시 그린다)
+      if (!(RELAYOUT_ON.includes(s.metric) && this.#relayout())) this.renders.get(s.metric)?.();
       this.#renderHead();
     });
     this.ro = new ResizeObserver(() => this.#relayout());
@@ -187,53 +441,63 @@ export class SystemPanel {
     this.head.addEventListener('mousedown', (e) => {
       if (e.target.closest('button')) e.preventDefault();
     });
-    this.grid = h('div', { class: 'sys-grid' });
-    this.body = h('div', { class: 'panel-body sys-body' }, this.grid);
+    this.root = h('div', { class: 'sys' });
+    this.body = h('div', { class: 'panel-body sys-body' }, this.root);
     const cover = buildEditCover(this.model, this.hooks);
     this.coverTitle = cover.titleEl;
     this.coverInfo = cover.infoEl;
     this.el = h('section', { class: 'panel panel-system', dataset: { id: this.model.id } }, this.bar, this.head, this.body, cover.el);
-    this.#buildSections();
+    this.#relayout();
     this.#renderHead();
   }
 
-  #buildSections() {
-    this.secs.clear();
-    const els = this.model.metrics.map((m) => {
-      const sec = {
-        value: h('span', { class: 'sys-value' }),
-        sub: h('span', { class: 'sys-sub' }),
-        main: h('div', { class: LIST_METRICS.has(m) ? 'sys-main sys-list' : 'sys-main' }),
-        parts: null,
-      };
-      sec.el = h('section', { class: 'sys-sec', dataset: { metric: m, state: 'wait' } },
-        h('div', { class: 'sys-head' }, h('span', { class: 'sys-label', text: S.sysLabel[m] }), sec.value, sec.sub),
-        sec.main);
-      this.secs.set(m, sec);
-      return sec.el;
-    });
-    this.grid.replaceChildren(...els);
-    for (const m of this.secs.keys()) this.#renderMetric(m);
+  /** 디스크·GPU 줄 수(배치가 상자 높이를 정하는 데 쓴다). 아직 못 받았으면 안내 한 줄. */
+  #rowCounts() {
+    const rows = {};
+    for (const m of LIST_METRICS) {
+      const s = this.sys.store.latest(m);
+      rows[m] = s?.ok && Array.isArray(s.value) ? s.value.length : 1;
+    }
+    return rows;
   }
 
-  #renderMetric(metric) {
-    const sec = this.secs.get(metric);
-    const s = this.sys.store.latest(metric);
-    const state = !s ? 'wait' : s.ok ? 'ok' : 'off';
-    sec.el.dataset.state = state;
-    if (s) sec.el.dataset.at = String(s.at);
-    sec.sub.className = 'sys-sub';
-    sec.sub.removeAttribute('title');
-    sec.value.removeAttribute('title');
-    if (state !== 'ok') {
-      // 못 읽는 값은 0 이 아니라 안내로 보인다.
-      setValue(sec, '');
-      sec.sub.textContent = state === 'wait' ? S.sysReading : S.sysUnreadable;
-      sec.main.replaceChildren();
-      sec.parts = null;
-      return;
+  /** 칸 크기에 맞춰 배치를 정하고, 바뀌었으면 상자를 새로 만든다. 배율은 안쪽에 CSS zoom 으로. @returns 새로 만들었는지 */
+  #relayout() {
+    const z = this.model.zoom || 1;
+    const w = this.body.clientWidth / z;
+    const hgt = this.body.clientHeight / z;
+    Object.assign(this.root.style, { width: `${w}px`, height: `${hgt}px`, zoom: String(z) });
+    // 코어 수는 받은 표본이 있으면 그것을(컴퓨터 정보를 못 받았어도 코어 목록이 상자를 넘치지 않게)
+    const cpu = this.sys.store.latest('cpu');
+    const cores = (cpu?.ok && cpu.value.cores?.length) || this.sys.info.cores;
+    const l = sysLayout(w, hgt, this.model.metrics, { cores, rows: this.#rowCounts() });
+    const key = JSON.stringify(l);
+    if (key === this.layoutKey) return false;
+    this.layoutKey = key;
+    this.body.dataset.size = l.size;
+    this.root.className = `sys${l.size === 'sm' ? ' sm' : l.size === 'chips' ? ' tiny' : ''}`;
+    this.renders.clear();
+    const P = { store: this.sys.store, size: l.size };
+    if (l.size === 'chips') {
+      const c = buildChips(P, this.model.metrics);
+      this.root.replaceChildren(c.el);
+      for (const [m, fn] of Object.entries(c.renders)) this.renders.set(m, fn);
+    } else {
+      this.root.replaceChildren(this.#buildNode(l.root, P));
     }
-    RENDER[metric](this, sec, s.value);
+    for (const fn of this.renders.values()) fn();
+    return true;
+  }
+
+  #buildNode(n, P) {
+    if (n.kind === 'box') {
+      const b = BOXES[n.metric](n, P);
+      for (const [m, fn] of Object.entries(b.renders)) this.renders.set(m, fn);
+      return b.el;
+    }
+    const el = h('div', { class: `lay ${n.kind}${n.f ? '' : ' auto'}${n.fill ? ' fill' : ''}` }, n.kids.map((k) => this.#buildNode(k, P)));
+    if (n.f) vars(el, { f: n.f });
+    return el;
   }
 
   #renderHead() {
@@ -248,30 +512,11 @@ export class SystemPanel {
     this.bar.classList.toggle('error', status === 'error');
   }
 
-  /** 칸 크기에 맞춰 열 수·보여 줄 양을 정한다. 배율은 안쪽 격자에 CSS zoom 으로 준다. */
-  #relayout() {
-    const z = this.model.zoom || 1;
-    const w = this.body.clientWidth / z;
-    const hgt = this.body.clientHeight / z;
-    const l = sysLayout(w - PAD_X * 2, hgt - PAD_Y * 2, this.model.metrics.length);
-    Object.assign(this.grid.style, {
-      width: `${w}px`,
-      height: `${hgt}px`,
-      zoom: String(z),
-      gridTemplateColumns: `repeat(${l.cols}, minmax(0, 1fr))`,
-      gridTemplateRows: `repeat(${l.rows}, minmax(0, 1fr))`,
-    });
-    const listChanged = this.layout.listRows !== l.listRows;
-    this.layout = l;
-    this.body.dataset.size = l.size;
-    if (listChanged) for (const m of LIST_METRICS) if (this.secs.has(m)) this.#renderMetric(m);
-  }
-
   update(model) {
     const prev = this.model;
     this.model = model;
-    if (prev.metrics.join() !== model.metrics.join()) this.#buildSections();
-    if (prev.metrics.length !== model.metrics.length || prev.zoom !== model.zoom) this.#relayout();
+    if (prev.metrics.join() !== model.metrics.join()) this.layoutKey = '';
+    if (!this.layoutKey || prev.zoom !== model.zoom) this.#relayout();
     this.#renderHead();
   }
 

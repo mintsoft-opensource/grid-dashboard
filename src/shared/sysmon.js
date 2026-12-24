@@ -43,6 +43,14 @@ export function formatBytes(n) {
   return i === 0 ? `${Math.round(v)} B` : `${v.toFixed(1)} ${UNITS[i]}`;
 }
 
+/** 사용 / 전체. 단위가 같으면 한 번만 붙인다("270.4 / 465.1 GB"). */
+export function formatBytesPair(used, total) {
+  const a = formatBytes(used);
+  const b = formatBytes(total);
+  const ua = a.split(' ')[1];
+  return ua === b.split(' ')[1] ? `${a.split(' ')[0]} / ${b}` : `${a} / ${b}`;
+}
+
 export function formatRate(n) {
   return `${formatBytes(n)}/s`;
 }

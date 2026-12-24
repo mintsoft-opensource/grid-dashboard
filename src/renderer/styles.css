@@ -200,52 +200,113 @@ button.icon.danger:hover { background: rgba(248, 81, 73, .2); color: var(--err);
 .toast-action { margin-left: auto; padding: 4px 10px; }
 .fatal { position: fixed; inset: 20px; z-index: 99; padding: 16px; background: #300; color: #fcc; white-space: pre-wrap; overflow: auto; }
 
-/* ── 시스템 상태 칸 ── 배치(열 수·크기 단계)는 sys-layout.js 가 정하고 data-size 로 준다 */
-.sys-body { overflow: hidden; }
-.sys-grid { position: absolute; left: 0; top: 0; display: grid; gap: 8px; padding: 6px 8px; overflow: hidden; }
-.sys-sec { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
-.sys-body:not([data-size=chips]) .sys-sec { container-type: inline-size; } /* 숫자만 단계에서는 내용 폭대로 */
-.sys-head { display: flex; align-items: baseline; gap: 6px; height: 20px; flex: none; white-space: nowrap; overflow: hidden; }
-.sys-label { flex: none; color: var(--muted); font-size: 11px; font-weight: 600; }
-.sys-value { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.sys-sub { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.sys-main { display: flex; flex-direction: column; gap: 4px; flex: 1; min-height: 0; overflow: hidden; padding-top: 2px; }
-.sys-main.sys-list { gap: 0; }
+/* ── 시스템 상태 칸 ── btop 처럼 항목마다 테두리 상자. 상자 배치와 상자마다 모양은 sys-layout.js 가 칸 크기로 정한다:
+   아래 높이·여백(px)을 바꾸면 sys-layout.js 의 같은 수치도 바꿀 것 */
+.sys-body { overflow: hidden; --box: #323a46; --track: #222831;
+  --mono: "Cascadia Mono", Consolas, ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; }
+.sys { position: absolute; left: 0; top: 0; display: flex; padding: 13px 8px 8px; overflow: hidden; }
+.sys.sm { padding: 11px 6px 6px; }
+.sys.tiny { padding: 0; }
+.sys .lay { display: flex; min-width: 0; min-height: 0; }
+.sys > .lay { flex: 1; }
+.sys .lay.v { flex-direction: column; row-gap: 14px; }
+.sys.sm .lay.v { row-gap: 12px; }
+.sys .lay.h { flex-direction: row; column-gap: 10px; }
+.sys .lay > * { flex: var(--f, 1) 1 0; }
+.sys .lay > .auto { flex: none; }
+.sys .lay > .fill { flex: 1 1 auto; }
+
+/* 상자: 이름은 테두리 선 위에 얹는다(btop 의 '┌ cpu ──' 처럼). 이름이 잘리지 않게 상자는 넘침을 자르지 않는다 */
+.sbox { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  border: 1px solid var(--box); border-radius: 6px; padding: 9px 10px 8px; }
+.sys.sm .sbox { padding: 7px 8px 6px; }
+.sbox-label, .sbox-aside { position: absolute; top: -8px; padding: 0 5px; background: var(--panel); font-size: 11px; line-height: 15px; white-space: nowrap; }
+.sbox-label { left: 7px; font-weight: 600; color: var(--text); }
+.sbox-aside { right: 7px; max-width: calc(100% - 64px); overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-family: var(--mono); }
+.sbox-aside[data-state=off] { color: var(--muted); }
+.sbox .hero { display: flex; align-items: baseline; gap: 8px; flex: none; height: 26px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.sys.sm .sbox .hero { height: 22px; }
+.sbox .num { font-family: var(--mono); font-weight: 700; font-size: 22px; line-height: 26px; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.sbox .num.s { font-size: 17px; line-height: 22px; }
+.sbox .sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-family: var(--mono); font-size: 11px; }
+.sbox[data-state=wait] .num, .sbox[data-state=off] .num { color: var(--muted); }
 .lv-ok { color: var(--mint); }
 .lv-warn { color: var(--warn); }
 .lv-err { color: var(--err); }
 .c-rx { color: var(--mint); }
-.sys-sub.c-tx { color: var(--accent); }
+.c-tx { color: var(--accent); }
 
-.sys-cores { display: flex; gap: 2px; height: 12px; flex: none; }
-.sys-core { display: flex; align-items: flex-end; flex: 1 1 0; min-width: 1px; overflow: hidden; border-radius: 1px; background: var(--line); }
-.sys-core > i { display: block; width: 100%; background: currentColor; }
-.sys-graph { display: block; flex: 1 1 0; width: 100%; min-height: 0; border-bottom: 1px solid var(--line); }
-.g-line { fill: none; stroke: var(--mint); stroke-width: 1.5; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
-.g-fill { fill: var(--mint); opacity: .14; }
-.g-line.tx { stroke: var(--accent); }
-.g-fill.tx { display: none; }
+/* 단계 색 막대: 끝까지 깔린 민트→노랑→빨강 위에 빈 부분을 덮는다(막대 끝 색이 곧 단계). 4px 마디로 끊는다 */
+.sys .meter { display: block; position: relative; height: 7px; border-radius: 2px; overflow: hidden;
+  background: linear-gradient(90deg, var(--mint) 0 57%, var(--warn) 63% 82%, var(--err) 88%); }
+.sys .meter::after { content: ''; position: absolute; top: 0; bottom: 0; right: 0; left: calc(var(--v, 0) * 1%); background: var(--track); }
+.sys .meter::before { content: ''; position: absolute; inset: 0; z-index: 1; background: repeating-linear-gradient(90deg, transparent 0 3px, var(--panel) 3px 4px); }
+.sys .meter.thin { height: 5px; }
+.mem-meter { flex: none; margin: 5px 0 4px; }
+.sys.sm .mem-meter { margin-bottom: 0; }
 
-.sys-row { display: grid; grid-template-columns: minmax(2.5em, 1fr) minmax(24px, 1.2fr) auto auto; align-items: center; column-gap: 6px;
-  height: 16px; flex: none; font-size: 11px; white-space: nowrap; }
-.sys-row.nobar { grid-template-columns: minmax(0, 1fr) auto auto; }
-.sys-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.sys-num { font-variant-numeric: tabular-nums; text-align: right; }
-.sys-num.muted, .sys-detail { color: var(--muted); }
-.sys-detail { font-variant-numeric: tabular-nums; }
-.sys-bar { display: block; height: 6px; overflow: hidden; border-radius: 3px; background: var(--line); }
-.sys-bar > i { display: block; height: 100%; background: currentColor; }
-@container (max-width: 240px) { .sys-detail { display: none; } }
-@container (max-width: 170px) { .sys-sub { display: none; } } /* 좁으면 보조 글자를 빼고 숫자를 지킨다 */
+/* 그래프: 오른쪽 끝 = 가장 최근 표본. 낮으면 글자를 뺀다 */
+.sys .graph { position: relative; flex: 1 1 0; min-height: 0; container-type: size; }
+.sys .graph svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+@container (max-height: 46px) { .sys .g-cap { display: none; } }
+.sys .g-grid { stroke: var(--line); stroke-width: 1; stroke-dasharray: 2 3; vector-effect: non-scaling-stroke; }
+.sys .g-base { stroke: var(--line-strong); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.sys .g-line { fill: none; stroke: var(--mint); stroke-width: 1.5; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.sys .g-line.tx { stroke: var(--accent); }
+.sys .g-stop { stop-color: var(--mint); }
+.sys .g-stop.tx { stop-color: var(--accent); }
+.sys .g-cap { position: absolute; left: 0; bottom: 1px; font-size: 10px; color: var(--muted); font-family: var(--mono); opacity: .8; pointer-events: none; }
 
-/* 작음: 그래프·코어 막대를 숨기고 숫자와 목록만 */
-.sys-body[data-size=sm] :is(.sys-cores, .sys-graph) { display: none; }
-.sys-body[data-size=sm] .sys-value { font-size: 13px; }
-/* 아주 작음: 항목마다 이름과 숫자 한 조각씩 이어 붙인다 */
-.sys-body[data-size=chips] .sys-grid { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 0 10px; padding: 1px 6px; }
-.sys-body[data-size=chips] .sys-sec { display: block; flex: none; max-width: 100%; height: 18px; }
-.sys-body[data-size=chips] .sys-head { height: 18px; gap: 4px; }
-.sys-body[data-size=chips] .sys-main { display: none; }
-.sys-body[data-size=chips] .sys-value { font-size: 12px; }
-.sys-body[data-size=chips] .sys-sec[data-state=ok] .sys-value:not(:empty) + .sys-sub { display: none; }
+/* CPU: 그래프 옆에 코어별 번호·막대·숫자(넓을 때), 아니면 세로 막대 띠 */
+.cpu-main { display: flex; gap: 12px; flex: 1 1 0; min-height: 0; margin-top: 4px; overflow: hidden; }
+.cores { display: grid; gap: 3px 12px; align-content: start; flex: none; }
+.core { display: grid; grid-template-columns: 1.6em 1fr 3.2em; align-items: center; gap: 5px; height: 13px; font-family: var(--mono); font-size: 10.5px; }
+.core .ci { color: var(--muted); text-align: right; }
+.core .cv { text-align: right; }
+.strip { display: flex; gap: 2px; height: 16px; flex: none; margin-top: 5px; }
+.strip.grow { flex: 1 1 auto; min-height: 16px; max-height: 44px; }
+.strip i { flex: 1 1 0; min-width: 0; position: relative; border-radius: 1px; background: var(--track); overflow: hidden; }
+.strip i::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--v, 0) * 1%); background: currentColor; }
+
+/* 네트워크: 받기·보내기(좁으면 위아래로), 그래프는 받기 위로·보내기 아래로 */
+.net-hero { display: flex; gap: 14px; align-items: baseline; flex: none; height: 22px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.net-hero.stack { flex-direction: column; align-items: flex-start; gap: 0; height: 36px; }
+.net-hero .num.t { font-size: 14px; line-height: 22px; }
+.net-hero.stack .num.s { font-size: 15px; line-height: 19px; }
+.net-hero.stack .num.t { font-size: 13px; line-height: 17px; }
+.net-hero .sub { line-height: 22px; }
+.net-hero.stack .sub { line-height: 17px; }
+.net-hero + .graph { margin-top: 4px; }
+.sbox:not([data-state=ok]) .net-hero.stack { flex-direction: row; align-items: baseline; gap: 8px; } /* '—  읽는 중…' 은 한 줄로 */
+
+/* 목록(디스크·GPU·프로세스): 한 격자에 모든 줄을 넣어 칸이 줄마다 맞는다 */
+.sys .list { display: grid; flex: none; align-content: start; row-gap: 3px; column-gap: 8px; margin-top: 3px; font-size: 11.5px; overflow: hidden; }
+.sys .list > .r { display: contents; }
+.sys .list .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 17px; }
+.sys .list .n { font-family: var(--mono); font-size: 11px; text-align: right; white-space: nowrap; line-height: 17px; }
+.sys .list .dim { color: var(--muted); }
+.sys .list .meter { align-self: center; }
+.sys .list .span3 { grid-column: 2 / -1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px; line-height: 17px; }
+.sys .list .note { grid-column: 1 / -1; color: var(--muted); font-size: 11px; line-height: 17px; }
+.sys .disk-list, .sys .gpu-list { grid-template-columns: minmax(0, max-content) minmax(40px, 1fr) 3.4em max-content; }
+.sys .disk-list.nodetail, .sys .gpu-list.nodetail { grid-template-columns: minmax(0, max-content) minmax(40px, 1fr) 3.4em; }
+.sys .gpu-list .nm { max-width: 15em; }
+.sys .proc-list { grid-template-columns: minmax(0, 1fr) 4.2em 5.6em; grid-template-rows: 20px; grid-auto-rows: 19px; row-gap: 0; flex: 1 1 0; min-height: 0; }
+.sys .proc-list.nomem { grid-template-columns: minmax(0, 1fr) 4.2em; }
+.sys .proc-list .h { color: var(--muted); font-size: 10.5px; line-height: 18px; border-bottom: 1px solid var(--line); }
+.sys .proc-list .nm, .sys .proc-list .n { line-height: 19px; }
+.sys .proc-list .note { line-height: 19px; }
+/* CPU 칸 뒤의 옅은 막대(오른쪽부터): 1위 대비 비율로 순위가 보인다 */
+.sys .proc-list .cpu { padding-right: 3px;
+  background: linear-gradient(90deg, transparent calc(100% - var(--w, 0) * 1%), rgba(61, 220, 151, .16) 0) no-repeat 0 3px / 100% calc(100% - 6px); }
+
+/* 아주 작은 칸: 항목마다 이름·숫자(와 가는 막대) 한 조각 */
+.sys .chips { display: flex; flex-wrap: wrap; align-content: safe center; gap: 4px 16px; width: 100%; height: 100%; padding: 4px 10px; overflow: hidden; }
+.sys .chip { display: flex; flex-direction: column; justify-content: center; gap: 2px; min-width: 0; max-width: 100%; }
+.sys .chip .t { display: flex; align-items: baseline; gap: 5px; min-width: 0; white-space: nowrap; }
+.sys .chip .k { min-width: 0; max-width: 9em; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11px; font-weight: 600; }
+.sys .chip .v { font-family: var(--mono); font-weight: 700; font-size: 13px; }
+.sys .chip[data-state=wait] .v, .sys .chip[data-state=off] .v { color: var(--muted); }
+.sys .chip .meter { height: 3px; }
+.sys .chip .meter::before { display: none; }
 .hide-heads .panel-system .head-bar.error { background: var(--err); }

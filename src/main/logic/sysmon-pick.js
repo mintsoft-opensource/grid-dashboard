@@ -69,7 +69,7 @@ export function pickDisks(list) {
 }
 
 /** CPU 를 많이 쓰는 순(같으면 메모리 순) n 개. 유휴 프로세스는 뺀다. memRss 는 KB 라 바이트로 바꾼다. */
-export function pickProcs(list, n = 10) {
+export function pickProcs(list, n = 20) {
   if (!Array.isArray(list)) return [];
   return list
     .filter((p) => p && !IDLE_PROC.test(p.name || ''))

@@ -69,6 +69,9 @@ test('pickProcs: 유휴 프로세스 빼고 CPU 순(같으면 메모리 순), n 
   ];
   assert.deepEqual(pickProcs(list, 2), [{ name: 'b', cpu: 5, mem: 10 * 1024 }, { name: 'c', cpu: 1, mem: 300 * 1024 }]);
   assert.equal(pickProcs(list).length, 3);
+  // 기본 개수는 칸이 크면 채울 수 있게 20개(칸이 줄 수를 정한다)
+  const many = Array.from({ length: 30 }, (_, i) => ({ name: `p${i}`, cpu: i, memRss: 1 }));
+  assert.equal(pickProcs(many).length, 20);
 });
 
 test('pickGpus: 가상 어댑터 제외, 사용률 못 읽는 카드는 util null, MB→바이트', () => {

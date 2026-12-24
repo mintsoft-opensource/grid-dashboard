@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   METRICS, DEFAULT_METRICS, INTERVAL_MS, HISTORY_MS,
-  normalizeMetrics, wantedMetrics, levelOf, formatBytes, formatRate,
+  normalizeMetrics, wantedMetrics, levelOf, formatBytes, formatRate, formatBytesPair,
 } from '../src/shared/sysmon.js';
 
 test('항목 목록·기본 항목·주기·기록 길이', () => {
@@ -46,4 +46,11 @@ test('wantedMetrics: 시스템 칸들의 합집합, 숨김이면 빈 목록', ()
   assert.deepEqual(wantedMetrics(ps, false), ['cpu', 'net', 'gpu']);
   assert.deepEqual(wantedMetrics(ps, true), []);
   assert.deepEqual(wantedMetrics([{ url: '' }], false), []);
+});
+
+test('formatBytesPair: 단위가 같으면 한 번만("270.4 / 465.1 GB"), 다르면 둘 다', () => {
+  const GB = 2 ** 30;
+  assert.equal(formatBytesPair(270.4 * GB, 465.1 * GB), '270.4 / 465.1 GB');
+  assert.equal(formatBytesPair(650.2 * GB, 1.9 * 1024 * GB), '650.2 GB / 1.9 TB');
+  assert.equal(formatBytesPair(0, 512), '0 / 512 B');
 });

@@ -514,21 +514,23 @@ fs.writeFileSync(path.join(dir5, 'dashboard.json'), JSON.stringify({
 }));
 ({ app, win } = await launchApp(dir5));
 const saved5 = () => JSON.parse(fs.readFileSync(path.join(dir5, 'dashboard.json'), 'utf8'));
-const sysSec = (id, metric) => win.locator(`section.panel[data-id="${id}"] .sys-sec[data-metric="${metric}"]`);
+// 항목 상자(크기에 따라 테두리 상자 / 숫자 조각, 온도는 CPU 상자 모서리일 수 있음)
+const sysSec = (id, metric) => win.locator(`section.panel[data-id="${id}"] .sys [data-metric="${metric}"]`);
+const sysNum = (id, metric) => sysSec(id, metric).locator('.num, .v').first();
 const setWin = (w, h) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setSize(w, h), [w, h]);
 const sendToWin = (channel, v) => app.evaluate(({ BrowserWindow }, [c, v]) => BrowserWindow.getAllWindows()[0].webContents.send(c, v), [channel, v]);
 
 await step('시스템 칸: 몇 초 안에 CPU % 와 코어 막대(코어 수만큼)가 나타남', async () => {
   await setWin(1280, 800);
-  await waitFor(async () => /\d+%/.test(await sysSec('sys', 'cpu').locator('.sys-value').textContent()), 8000, 'CPU 숫자');
-  assert.equal(await sysSec('sys', 'cpu').locator('.sys-core').count(), os.cpus().length);
+  await waitFor(async () => /\d+%/.test(await sysNum('sys', 'cpu').textContent()), 8000, 'CPU 숫자');
+  assert.equal(await sysSec('sys', 'cpu').locator('[data-core]').count(), os.cpus().length);
   await sleep(8000); // 느린 항목(프로세스·GPU·디스크)까지 오게
   await win.screenshot({ path: path.join(OUT, '10-sysmon.png') });
 });
 
 await step('시스템 칸: 고른 항목만 보이고, 못 읽는 항목은 0 대신 안내', async () => {
-  assert.equal(await win.locator('section.panel[data-id="sys"] .sys-sec').count(), 7);
-  assert.deepEqual(await win.locator('section.panel[data-id="cpuonly"] .sys-sec').evaluateAll((l) => l.map((e) => e.dataset.metric)), ['cpu']);
+  assert.equal(await win.locator('section.panel[data-id="sys"] .sys [data-metric]').count(), 7);
+  assert.deepEqual(await win.locator('section.panel[data-id="cpuonly"] .sys [data-metric]').evaluateAll((l) => l.map((e) => e.dataset.metric)), ['cpu']);
   await waitFor(async () => (await sysSec('sys', 'temp').getAttribute('data-state')) !== 'wait', 20000, '온도 결과');
   const t = await sysSec('sys', 'temp').textContent();
   assert.match(t, /°C|읽을 수 없음/);
@@ -624,8 +626,8 @@ await step('추가 창: 시스템 상태로 저장 → 파일에 kind·metrics, 
   assert.deepEqual([p.kind, p.url, p.metrics], ['system', '', ['cpu', 'temp']]);
   await sendToWin('menu', 'toggle-edit');
   await win.locator('body.mode-view').waitFor({ timeout: 3000 });
-  await waitFor(async () => /\d+%/.test(await sysSec(p.id, 'cpu').locator('.sys-value').textContent()), 8000, '새 칸 CPU 숫자');
-  assert.equal(await win.locator(`section.panel[data-id="${p.id}"] .sys-sec`).count(), 2);
+  await waitFor(async () => /\d+%/.test(await sysNum(p.id, 'cpu').textContent()), 8000, '새 칸 CPU 숫자');
+  assert.equal(await win.locator(`section.panel[data-id="${p.id}"] .sys [data-metric]`).count(), 2);
 });
 
 await step('⚙: 웹 칸을 시스템으로, 다시 웹으로 바꿔도 남는 것 없음', async () => {
