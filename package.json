@@ -1,7 +1,7 @@
 {
   "name": "grid-dashboard",
   "productName": "Grid Dashboard",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "여러 웹페이지를 자유 격자에 배치하고 칸별로 자동 새로고침하는 데스크톱 대시보드",
   "type": "module",
   "main": "src/main/main.js",
