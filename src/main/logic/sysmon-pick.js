@@ -101,3 +101,49 @@ export function pickTemp(t) {
   const max = Number.isFinite(t.max) && t.max > 0 ? t.max : Math.max(main, ...cores);
   return { main, max, cores };
 }
+
+// ── Windows 가벼운 읽기용 ──
+
+/**
+ * `netsh interface ipv4|ipv6 show subinterfaces` 출력 → [{ iface, rx, tx }](누적 바이트).
+ * 줄 모양: MTU · MediaSenseState · 받은 바이트 · 보낸 바이트 · 인터페이스 이름(공백 포함 가능). 머리줄은 언어마다 달라 숫자 줄만 본다.
+ */
+export function parseNetshSubinterfaces(text) {
+  const out = [];
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const m = line.match(/^\s*\d+\s+\d+\s+(\d+)\s+(\d+)\s+(\S.*?)\s*$/);
+    if (m) out.push({ iface: m[3], rx: Number(m[1]), tx: Number(m[2]) });
+  }
+  return out;
+}
+
+/** 여러 목록(IPv4·IPv6)의 누적 바이트를 인터페이스별로 더한다. → Map(iface → { rx, tx }) */
+export function sumCounters(...lists) {
+  const sum = new Map();
+  for (const list of lists) {
+    for (const { iface, rx, tx } of list) {
+      const s = sum.get(iface) ?? { rx: 0, tx: 0 };
+      sum.set(iface, { rx: s.rx + rx, tx: s.tx + tx });
+    }
+  }
+  return sum;
+}
+
+/** 두 누적값 사이의 초당 바이트(pickNet 이 받는 모양). 처음 보이거나 줄어든(초기화된) 값은 0. */
+export function counterRates(prev, cur, seconds) {
+  const rate = (a, b) => (seconds > 0 && b != null && a >= b ? (a - b) / seconds : 0);
+  return [...cur].map(([iface, c]) => {
+    const p = prev.get(iface);
+    return { iface, rx_sec: rate(c.rx, p?.rx), tx_sec: rate(c.tx, p?.tx) };
+  });
+}
+
+/** `nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits` → 카드별 값(MB). 못 읽는 값은 null. */
+export function parseNvidiaSmi(text) {
+  const num = (v) => (/^\d+(\.\d+)?$/.test(v) ? Number(v) : null);
+  return String(text ?? '')
+    .split(/\r?\n/)
+    .map((l) => l.split(',').map((v) => v.trim()))
+    .filter((f) => f.length >= 4 && f[0])
+    .map(([name, util, memUsed, memTotal]) => ({ name, util: num(util), memUsed: num(memUsed), memTotal: num(memTotal) }));
+}

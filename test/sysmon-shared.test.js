@@ -8,7 +8,8 @@ import {
 test('항목 목록·기본 항목·주기·기록 길이', () => {
   assert.deepEqual(METRICS, ['cpu', 'mem', 'net', 'disk', 'proc', 'gpu', 'temp']);
   assert.deepEqual(DEFAULT_METRICS, ['cpu', 'mem', 'net', 'disk']);
-  assert.deepEqual(INTERVAL_MS, { cpu: 1000, mem: 1000, net: 2000, proc: 5000, gpu: 10000, temp: 10000, disk: 30000 });
+  // 네트워크·프로세스·온도는 Windows 부하 기준(2%p)에 맞춰 설계 7.4.1 이 허용한 2배까지 늘림
+  assert.deepEqual(INTERVAL_MS, { cpu: 1000, mem: 1000, net: 4000, proc: 10000, gpu: 10000, temp: 20000, disk: 30000 });
   assert.equal(HISTORY_MS, 60000);
 });
 

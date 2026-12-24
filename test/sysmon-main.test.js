@@ -1,7 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpuUsage, memUsage, pickNet, pickDisks, pickProcs, pickGpus, pickTemp } from '../src/main/logic/sysmon-pick.js';
+import {
+  cpuUsage, memUsage, pickNet, pickDisks, pickProcs, pickGpus, pickTemp,
+  parseNetshSubinterfaces, sumCounters, counterRates, parseNvidiaSmi,
+} from '../src/main/logic/sysmon-pick.js';
 import { createSystemMonitor } from '../src/main/sysmon.js';
+import { INTERVAL_MS } from '../src/shared/sysmon.js';
 
 const GB = 2 ** 30;
 const MB = 2 ** 20;
@@ -128,7 +132,7 @@ const deferred = () => {
   return { p, resolve, reject };
 };
 
-function setup({ si = {}, os = {}, platform = 'linux' } = {}) {
+function setup({ si = {}, os = {}, platform = 'linux', exec = async () => { throw new Error('exec 없음'); }, now } = {}) {
   const sent = [];
   const timers = fakeTimers();
   const calls = { powerShellStart: 0, powerShellRelease: 0 };
@@ -139,7 +143,7 @@ function setup({ si = {}, os = {}, platform = 'linux' } = {}) {
     ...si,
   };
   const fakeOs = { cpus: () => [core(0, 0)], totalmem: () => 16 * GB, freemem: () => 4 * GB, ...os };
-  const mon = createSystemMonitor({ si: fakeSi, os: fakeOs, platform, send: (s) => sent.push(s), timers });
+  const mon = createSystemMonitor({ si: fakeSi, os: fakeOs, platform, send: (s) => sent.push(s), timers, exec, ...(now ? { now } : {}) });
   return { mon, sent, timers, calls };
 }
 
@@ -160,13 +164,13 @@ test('수집기: 원하는 항목만 읽고, 이전 읽기가 안 끝나면 그 
   mon.setWanted(['net']);
   await flush();
   assert.equal(netCalls, 1);
-  timers.fire(2000); // 아직 첫 읽기가 안 끝남 → 건너뜀
+  timers.fire(INTERVAL_MS.net); // 아직 첫 읽기가 안 끝남 → 건너뜀
   await flush();
   assert.equal(netCalls, 1);
   pending.resolve([{ iface: 'eth0', rx_sec: 1, tx_sec: 1 }]);
   await flush();
   pending = deferred();
-  timers.fire(2000);
+  timers.fire(INTERVAL_MS.net);
   await flush();
   assert.equal(netCalls, 2);
   assert.equal(procCalls, 0);
@@ -178,7 +182,7 @@ test('수집기: 네트워크 첫 읽기는 기준값이라 보내지 않고, �
   mon.setWanted(['net']);
   await flush();
   assert.equal(sent.length, 0);
-  timers.fire(2000);
+  timers.fire(INTERVAL_MS.net);
   await flush();
   assert.equal(sent.length, 1);
   assert.equal(sent[0].metric, 'net');
@@ -221,14 +225,14 @@ test('수집기: 2번 실패로는 안내 안 함, 3번 연속이면 ok:false, �
   } } });
   mon.setWanted(['proc']);
   await flush();
-  timers.fire(5000);
+  timers.fire(INTERVAL_MS.proc);
   await flush();
   assert.equal(sent.length, 0);
-  timers.fire(5000);
+  timers.fire(INTERVAL_MS.proc);
   await flush();
   assert.deepEqual(sent.map((s) => [s.metric, s.ok]), [['proc', false]]);
   fail = false;
-  timers.fire(5000);
+  timers.fire(INTERVAL_MS.proc);
   await flush();
   assert.deepEqual(sent.map((s) => [s.metric, s.ok]), [['proc', false], ['proc', true]]);
   mon.dispose();
@@ -273,7 +277,7 @@ test('수집기: 끝나지 않는 읽기는 시간 초과로 실패 처리하고
   for (let i = 0; i < 3; i++) {
     timers.fireTimeouts(); // 이번 읽기 시간 초과
     await flush();
-    timers.fire(5000);
+    timers.fire(INTERVAL_MS.proc);
     await flush();
   }
   assert.equal(calls, 4); // 매 회차 다시 읽음(멈춘 읽기가 막지 않음)
@@ -289,4 +293,198 @@ test('수집기: 구독을 끊은 뒤 도착한 결과는 보내지 않음', asy
   pending.resolve([{ fs: 'C:', type: 'NTFS', mount: 'C:', size: 400 * GB, used: 300 * GB }]);
   await flush();
   assert.equal(sent.length, 0);
+});
+
+// ── Windows 가벼운 읽기: PowerShell 을 띄우지 않는 netsh · nvidia-smi ──
+
+/** netsh interface ipv4|ipv6 show subinterfaces 모양의 출력(머리줄 한국어 그대로) */
+const netsh = (rows) => [
+  '',
+  '       MTU  MediaSenseState      바이트 인     바이트 아웃  인터페이스',
+  '----------  ---------------  ------------  ------------  -------------',
+  ...rows.map(([name, rx, tx]) => `      1500                1  ${String(rx).padStart(12)}  ${String(tx).padStart(12)}  ${name}`),
+  '',
+].join('\r\n');
+
+test('parseNetshSubinterfaces: 머리줄 빼고 인터페이스별 누적 바이트(이름의 공백·한글 유지)', () => {
+  const text = netsh([['Loopback Pseudo-Interface 1', 0, 1724270], ['로컬 영역 연결', 0, 0], ['Wi-Fi', 51911045718, 13552170088], ['로컬 영역 연결* 9', 0, 0]]);
+  assert.deepEqual(parseNetshSubinterfaces(text), [
+    { iface: 'Loopback Pseudo-Interface 1', rx: 0, tx: 1724270 },
+    { iface: '로컬 영역 연결', rx: 0, tx: 0 },
+    { iface: 'Wi-Fi', rx: 51911045718, tx: 13552170088 },
+    { iface: '로컬 영역 연결* 9', rx: 0, tx: 0 },
+  ]);
+  assert.deepEqual(parseNetshSubinterfaces(''), []);
+  assert.deepEqual(parseNetshSubinterfaces(undefined), []);
+});
+
+test('counterRates: IPv4·IPv6 를 합친 누적값 차이 ÷ 초, 처음 보이거나 줄어든(초기화된) 값은 0', () => {
+  const prev = sumCounters([{ iface: 'Wi-Fi', rx: 1000, tx: 100 }], [{ iface: 'Wi-Fi', rx: 10, tx: 0 }, { iface: 'eth', rx: 500, tx: 500 }]);
+  const cur = sumCounters([{ iface: 'Wi-Fi', rx: 3000, tx: 300 }], [{ iface: 'Wi-Fi', rx: 30, tx: 20 }, { iface: 'eth', rx: 100, tx: 900 }, { iface: 'new', rx: 9e9, tx: 9e9 }]);
+  assert.deepEqual(counterRates(prev, cur, 2), [
+    { iface: 'Wi-Fi', rx_sec: 1010, tx_sec: 110 },
+    { iface: 'eth', rx_sec: 0, tx_sec: 200 },
+    { iface: 'new', rx_sec: 0, tx_sec: 0 },
+  ]);
+  assert.deepEqual(counterRates(prev, cur, 0).map((r) => [r.rx_sec, r.tx_sec]), [[0, 0], [0, 0], [0, 0]]);
+});
+
+test('parseNvidiaSmi: 줄마다 이름·사용률·메모리(MB), 못 읽는 값([N/A])은 null', () => {
+  assert.deepEqual(parseNvidiaSmi('NVIDIA GeForce RTX 2050, 37, 512, 4096\r\nTesla T4, [N/A], [N/A], 15360\r\n'), [
+    { name: 'NVIDIA GeForce RTX 2050', util: 37, memUsed: 512, memTotal: 4096 },
+    { name: 'Tesla T4', util: null, memUsed: null, memTotal: 15360 },
+  ]);
+  assert.deepEqual(parseNvidiaSmi(''), []);
+  assert.deepEqual(parseNvidiaSmi(undefined), []);
+});
+
+test('수집기(Windows): 네트워크는 PowerShell 없이 netsh 한 번(IPv4·IPv6 를 표준 입력으로)으로 읽고, 내부·가상은 빼고 속도를 직접 계산', async () => {
+  let t = 1_000_000;
+  // 실제 출력처럼 'netsh>' 프롬프트 뒤에 IPv4 표, 그다음 IPv6 표
+  const outs = [
+    ['netsh>', netsh([['Wi-Fi', 1000, 100], ['로컬 영역 연결', 0, 0], ['Loopback Pseudo-Interface 1', 0, 500]]),
+      'netsh>', netsh([['Wi-Fi', 0, 0]]), 'netsh>'].join('\r\n'),
+    ['netsh>', netsh([['Wi-Fi', 5000, 900], ['로컬 영역 연결', 4000, 4000], ['Loopback Pseudo-Interface 1', 0, 9000]]),
+      'netsh>', netsh([['Wi-Fi', 1000, 100]]), 'netsh>'].join('\r\n'),
+  ];
+  const execCalls = [];
+  const { mon, sent, timers } = setup({
+    platform: 'win32',
+    now: () => t,
+    si: {
+      networkStats: async () => {
+        throw new Error('Windows 에서 networkStats 를 부르면 안 됨(인터페이스마다 PowerShell)');
+      },
+      networkInterfaces: async () => [
+        { iface: 'Wi-Fi', internal: false, virtual: false },
+        { iface: '로컬 영역 연결', internal: false, virtual: true },
+        { iface: 'Loopback Pseudo-Interface 1', internal: true, virtual: false },
+      ],
+    },
+    exec: async (file, args, input) => {
+      execCalls.push([file, args.length, input]);
+      return outs.shift();
+    },
+  });
+  mon.setWanted(['net']);
+  await flush();
+  assert.equal(sent.length, 0, '첫 읽기는 기준값');
+  t += 2000;
+  timers.fire(INTERVAL_MS.net);
+  await flush();
+  assert.deepEqual(sent.map((x) => [x.metric, x.ok, x.value]), [['net', true, { rx: 2500, tx: 450 }]]);
+  const script = 'interface ipv4 show subinterfaces\r\ninterface ipv6 show subinterfaces\r\nexit\r\n';
+  assert.deepEqual(execCalls, [['netsh', 0, script], ['netsh', 0, script]]); // 회차마다 프로세스 하나
+  mon.dispose();
+});
+
+test('수집기(Windows): GPU 목록은 처음 한 번만 읽고, NVIDIA 사용률·메모리는 매번 nvidia-smi 로(실패하면 옛 값 대신 null)', async () => {
+  let graphicsCalls = 0;
+  const smi = ['NVIDIA GeForce RTX 2050, 37, 512, 4096', 'NVIDIA GeForce RTX 2050, 5, 256, 4096'];
+  const execCalls = [];
+  const { mon, sent, timers } = setup({
+    platform: 'win32',
+    si: {
+      graphics: async () => {
+        graphicsCalls++;
+        return { controllers: [
+          { vendor: 'Intel Corporation', model: 'Intel(R) Iris(R) Xe Graphics', vram: 128 },
+          { vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 2050', vram: 4096, utilizationGpu: 99, memoryUsed: 999, memoryTotal: 4096 },
+        ] };
+      },
+    },
+    exec: async (file) => {
+      execCalls.push(file);
+      if (!smi.length) throw new Error('nvidia-smi 실패');
+      return smi.shift();
+    },
+  });
+  const rows = () => sent.map((x) => x.value.map((g) => [g.model, g.util, g.memUsed, g.memTotal]));
+  const intel = ['Intel(R) Iris(R) Xe Graphics', null, null, null];
+  mon.setWanted(['gpu']);
+  await flush();
+  timers.fire(INTERVAL_MS.gpu);
+  await flush();
+  mon.setWanted([]);
+  mon.setWanted(['gpu']); // 다시 구독해도 목록은 다시 읽지 않음
+  await flush();
+  assert.equal(graphicsCalls, 1);
+  assert.deepEqual(execCalls, ['nvidia-smi', 'nvidia-smi', 'nvidia-smi']);
+  assert.deepEqual(rows(), [
+    [intel, ['NVIDIA GeForce RTX 2050', 37, 512 * MB, 4096 * MB]],
+    [intel, ['NVIDIA GeForce RTX 2050', 5, 256 * MB, 4096 * MB]],
+    [intel, ['NVIDIA GeForce RTX 2050', null, null, 4096 * MB]],
+  ]);
+  mon.dispose();
+});
+
+test('수집기(Windows): NVIDIA 카드가 없으면 nvidia-smi 를 띄우지 않음', async () => {
+  const execCalls = [];
+  const { mon, sent } = setup({
+    platform: 'win32',
+    si: { graphics: async () => ({ controllers: [{ vendor: 'Intel Corporation', model: 'Intel(R) UHD Graphics', vram: 128 }] }) },
+    exec: async (file) => {
+      execCalls.push(file);
+      return '';
+    },
+  });
+  mon.setWanted(['gpu']);
+  await flush();
+  assert.deepEqual(execCalls, []);
+  assert.deepEqual(sent.map((x) => x.value.map((g) => [g.model, g.util])), [[['Intel(R) UHD Graphics', null]]]);
+  mon.dispose();
+});
+
+test('수집기(Linux·macOS): 인터페이스 목록을 한 번 읽어 그 이름만 networkStats 에 넘김("*" 는 매번 목록을 다시 읽어 무거움)', async () => {
+  const args = [];
+  let ifaceCalls = 0;
+  const { mon, timers } = setup({ si: {
+    networkInterfaces: async () => {
+      ifaceCalls++;
+      return [
+        { iface: 'eth0', internal: false, virtual: false },
+        { iface: 'lo', internal: true, virtual: false },
+        { iface: 'docker0', internal: false, virtual: true },
+        { iface: 'wlan0', internal: false, virtual: false },
+      ];
+    },
+    networkStats: async (a) => {
+      args.push(a);
+      return [];
+    },
+  } });
+  mon.setWanted(['net']);
+  await flush();
+  timers.fire(INTERVAL_MS.net);
+  await flush();
+  assert.deepEqual(args, ['eth0,wlan0', 'eth0,wlan0']);
+  assert.equal(ifaceCalls, 1);
+  mon.dispose();
+});
+
+test('수집기(Linux·macOS): 새로 꽂은 인터페이스도 잡히게 목록은 60초마다 다시 읽음', async () => {
+  let t = 0;
+  let list = [{ iface: 'eth0', internal: false, virtual: false }];
+  const args = [];
+  const { mon, timers } = setup({
+    now: () => t,
+    si: {
+      networkInterfaces: async () => list,
+      networkStats: async (a) => {
+        args.push(a);
+        return [];
+      },
+    },
+  });
+  mon.setWanted(['net']);
+  await flush();
+  list = [...list, { iface: 'usb0', internal: false, virtual: false }];
+  t += 30_000;
+  timers.fire(INTERVAL_MS.net);
+  await flush();
+  t += 31_000;
+  timers.fire(INTERVAL_MS.net);
+  await flush();
+  assert.deepEqual(args, ['eth0', 'eth0', 'eth0,usb0']);
+  mon.dispose();
 });

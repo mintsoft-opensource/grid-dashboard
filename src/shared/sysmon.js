@@ -5,7 +5,9 @@ export const METRICS = ['cpu', 'mem', 'net', 'disk', 'proc', 'gpu', 'temp'];
 /** 새 시스템 칸의 기본 항목. 프로세스·GPU·온도는 Windows 에서 무거워 켜는 사람만 비용을 낸다. */
 export const DEFAULT_METRICS = ['cpu', 'mem', 'net', 'disk'];
 /** 항목별 수집 주기(ms). */
-export const INTERVAL_MS = { cpu: 1000, mem: 1000, net: 2000, proc: 5000, gpu: 10000, temp: 10000, disk: 30000 };
+// Windows 에서는 읽을 때마다 프로세스를 띄우므로(PowerShell 1회 ≈0.5 CPU초, netsh 도 콘솔 호스트와 함께 뜸)
+// 부하 기준(2%p)에 맞춰 설계 7.4.1 이 허용한 2배까지 늘림: 네트워크 4초, 프로세스 10초, 온도 20초.
+export const INTERVAL_MS = { cpu: 1000, mem: 1000, net: 4000, proc: 10000, gpu: 10000, temp: 20000, disk: 30000 };
 /** 그래프로 보여 주는 기록 길이(ms). */
 export const HISTORY_MS = 60000;
 
